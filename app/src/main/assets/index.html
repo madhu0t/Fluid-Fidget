@@ -1,0 +1,970 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+<title>Water Wakes</title>
+<script src="d3-delaunay.min.js"></script>
+<style>
+  :root { --bg:#05080d; --panel:#111722; --line:#243042; --text:#e6edf5; --dim:#8a99ad; --accent:#2dd4bf; }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { margin:0; height:100%; background:var(--bg); color:var(--text); overflow:hidden;
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; font-size:14px;
+    user-select:none; -webkit-user-select:none; overscroll-behavior:none; }
+  #sim { position:fixed; inset:0; width:100vw; height:100vh; touch-action:none; display:block; }
+
+  .fab-col { position:fixed; right:12px; bottom:calc(16px + env(safe-area-inset-bottom)); display:flex; flex-direction:column; gap:10px; z-index:5; transition:opacity .4s; }
+  .fab { width:48px; height:48px; border-radius:50%; border:1px solid rgba(255,255,255,.14);
+    background:rgba(12,18,28,.55); backdrop-filter:blur(6px); -webkit-backdrop-filter:blur(6px);
+    color:#dfe8f2; display:flex; align-items:center; justify-content:center; padding:0; }
+  .fab svg { width:22px; height:22px; stroke:currentColor; fill:none; stroke-width:2; stroke-linecap:round; stroke-linejoin:round; }
+  .fab:active { transform:scale(.92); background:rgba(45,212,191,.3); }
+  .fab.on { color:#fcd34d; border-color:#fcd34d77; }
+  .fab-col.idle { opacity:.25; }
+
+  #modeChip { position:fixed; left:12px; bottom:calc(16px + env(safe-area-inset-bottom)); z-index:5; display:flex; gap:8px; transition:opacity .4s; }
+  #modeChip.idle { opacity:.25; }
+  .chip { height:40px; min-width:40px; padding:0 14px; border-radius:20px; border:1px solid rgba(255,255,255,.14);
+    background:rgba(12,18,28,.55); backdrop-filter:blur(6px); -webkit-backdrop-filter:blur(6px); color:#dfe8f2;
+    font-size:13px; font-weight:600; display:flex; align-items:center; gap:8px; }
+  .chip .dot { width:16px; height:16px; border-radius:50%; border:1px solid #fff8; }
+
+  #hint { position:fixed; left:50%; top:calc(24px + env(safe-area-inset-top)); transform:translateX(-50%);
+    background:rgba(12,18,28,.7); border:1px solid rgba(255,255,255,.1); padding:10px 16px; border-radius:20px;
+    font-size:13px; color:#cfe0ee; z-index:6; text-align:center; transition:opacity .8s; pointer-events:none; white-space:nowrap; }
+  #toast { position:fixed; left:50%; bottom:calc(90px + env(safe-area-inset-bottom)); transform:translateX(-50%);
+    background:rgba(12,18,28,.85); border:1px solid rgba(255,255,255,.12); padding:8px 14px; border-radius:16px;
+    font-size:13px; z-index:30; opacity:0; transition:opacity .3s; pointer-events:none; }
+
+  /* Settings sheet */
+  #scrim { position:fixed; inset:0; background:rgba(0,0,0,.25); z-index:19; display:none; }
+  #sheet { position:fixed; left:0; right:0; bottom:0; max-height:72vh; z-index:20; background:var(--panel);
+    border-top-left-radius:18px; border-top-right-radius:18px; border-top:1px solid var(--line);
+    transform:translateY(105%); transition:transform .28s cubic-bezier(.2,.8,.2,1); display:flex; flex-direction:column;
+    padding-bottom:env(safe-area-inset-bottom); box-shadow:0 -10px 40px rgba(0,0,0,.5); }
+  #sheet.open { transform:translateY(0); }
+  .grab { width:40px; height:5px; border-radius:3px; background:#3a4658; margin:8px auto 4px; flex:none; }
+  .sheet-head { display:flex; align-items:center; justify-content:space-between; padding:4px 16px 8px; flex:none; }
+  .sheet-head h2 { margin:0; font-size:16px; font-weight:700; letter-spacing:.3px; }
+  .sheet-head button { background:none; border:none; color:var(--accent); font-size:14px; font-weight:600; padding:8px; }
+  .sheet-body { overflow-y:auto; padding:0 16px 24px; -webkit-overflow-scrolling:touch; }
+
+  .presets { display:flex; gap:8px; overflow-x:auto; padding:4px 0 12px; }
+  .presets button { flex:none; background:#1a2331; border:1px solid var(--line); color:var(--text); border-radius:14px; padding:8px 14px; font-size:13px; }
+  .presets button:active { background:#24405a; }
+
+  details { border-top:1px solid var(--line); }
+  summary { list-style:none; padding:14px 0; font-weight:700; font-size:13px; letter-spacing:.6px; text-transform:uppercase; color:#b7c6d8; display:flex; justify-content:space-between; }
+  summary::-webkit-details-marker { display:none; }
+  summary::after { content:'+'; color:var(--dim); font-size:18px; line-height:14px; }
+  details[open] summary::after { content:'–'; }
+  .sec { padding-bottom:12px; display:flex; flex-direction:column; gap:14px; }
+
+  .row label { display:flex; justify-content:space-between; color:#c9d5e3; margin-bottom:6px; font-size:13px; }
+  .row label span.v { color:var(--accent); font-variant-numeric:tabular-nums; font-family:ui-monospace, monospace; font-size:12px; }
+  input[type=range] { width:100%; accent-color:var(--accent); height:28px; margin:0; }
+  select, input[type=text] { width:100%; background:#0b1018; color:var(--text); border:1px solid var(--line); border-radius:10px; padding:10px; font-size:14px; }
+  input[type=text] { font-family:ui-monospace, monospace; font-size:12px; }
+  .tog { display:flex; justify-content:space-between; align-items:center; color:#c9d5e3; font-size:14px; min-height:32px; }
+  .tog input { width:44px; height:24px; appearance:none; -webkit-appearance:none; background:#2a3546; border-radius:12px; position:relative; transition:background .2s; flex:none; }
+  .tog input::after { content:''; position:absolute; top:3px; left:3px; width:18px; height:18px; border-radius:50%; background:#cfd8e3; transition:left .2s; }
+  .tog input:checked { background:var(--accent); }
+  .tog input:checked::after { left:23px; background:#fff; }
+  .seg { display:flex; background:#0b1018; border:1px solid var(--line); border-radius:10px; overflow:hidden; }
+  .seg button { flex:1; background:none; border:none; color:var(--dim); padding:10px 4px; font-size:13px; font-weight:600; }
+  .seg button.sel { background:#1f3a4a; color:#fff; }
+  .swatches { display:grid; grid-template-columns:repeat(8, 1fr); gap:8px; }
+  .swatches div { aspect-ratio:1; border-radius:50%; border:2px solid transparent; }
+  .swatches div.sel { border-color:#fff; transform:scale(1.12); }
+  .colorrow { display:flex; justify-content:space-between; align-items:center; color:#c9d5e3; }
+  input[type=color] { width:44px; height:32px; border:none; background:none; padding:0; }
+  .note { color:var(--dim); font-size:12px; line-height:1.4; margin-top:-6px; }
+  .sub { padding-left:12px; border-left:2px solid var(--line); display:flex; flex-direction:column; gap:12px; }
+  .hidden { display:none !important; }
+
+  #fatal { position:fixed; inset:0; display:none; align-items:center; justify-content:center; text-align:center; padding:32px; z-index:50; background:var(--bg); color:#fca5a5; line-height:1.5; }
+</style>
+</head>
+<body>
+<canvas id="sim"></canvas>
+
+<div id="hint">Swipe to make waves · Tilt to pour the dye · Shake to clear</div>
+<div id="toast"></div>
+
+<div id="modeChip">
+  <button class="chip" id="colorChip"><span class="dot" id="colorDot"></span><span id="colorLabel">Rainbow</span></button>
+  <button class="chip" id="brushChip">Wake + Dye</button>
+</div>
+
+<div class="fab-col" id="fabs">
+  <button class="fab" id="btnSnap" title="Save picture"><svg viewBox="0 0 24 24"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/></svg></button>
+  <button class="fab" id="btnPause" title="Pause"><svg viewBox="0 0 24 24" id="pauseIcon"><path d="M9 5v14M15 5v14"/></svg></button>
+  <button class="fab" id="btnClear" title="Clear"><svg viewBox="0 0 24 24"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg></button>
+  <button class="fab" id="btnSettings" title="Settings"><svg viewBox="0 0 24 24"><path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M20 18h0"/><circle cx="16" cy="6" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="18" r="2"/></svg></button>
+</div>
+
+<div id="scrim"></div>
+<div id="sheet">
+  <div class="grab"></div>
+  <div class="sheet-head"><h2>Water Wakes</h2><button id="btnReset">Reset all</button></div>
+  <div class="sheet-body" id="sheetBody">
+    <div class="presets" id="presets"></div>
+  </div>
+</div>
+
+<div id="fatal"></div>
+
+<!-- ======================= SHADERS ======================= -->
+<script id="vShader" type="x-shader/x-vertex">#version 300 es
+in vec2 a_position;
+out vec2 v_uv;
+void main() { v_uv = a_position * 0.5 + 0.5; gl_Position = vec4(a_position, 0.0, 1.0); }
+</script>
+
+<script id="sharedWallLogic" type="text/plain">
+uniform sampler2D u_topo;
+uniform int u_useTopo;
+float isWall(vec2 coord) {
+    if (coord.x <= 0.001 || coord.x >= 0.999 || coord.y <= 0.001 || coord.y >= 0.999) return 1.0;
+    if (u_useTopo == 1 && texture(u_topo, coord).r > 0.5) return 1.0;
+    return 0.0;
+}
+</script>
+
+<script id="fAdvect" type="x-shader/x-fragment">#version 300 es
+precision highp float; precision highp sampler2D;
+in vec2 v_uv; out vec4 outColor;
+uniform sampler2D u_velocity; uniform sampler2D u_source;
+uniform vec2 u_res; uniform float u_dt; uniform float u_dissipation;
+//WALL
+void main() {
+    float wall = isWall(v_uv);
+    if (wall > 0.95) { outColor = vec4(0.0); return; }
+    vec2 texel = 1.0 / u_res;
+    vec2 coord = v_uv - u_dt * texture(u_velocity, v_uv).xy * texel;
+    if (isWall(coord) > 0.5) coord = v_uv;
+    vec4 result = clamp(texture(u_source, coord) * u_dissipation, -5000.0, 5000.0);
+    outColor = result * clamp(1.0 - wall, 0.0, 1.0);
+}
+</script>
+
+<script id="fSplat" type="x-shader/x-fragment">#version 300 es
+precision highp float; precision highp sampler2D;
+in vec2 v_uv; out vec4 outColor;
+uniform sampler2D u_target; uniform vec2 u_scale; uniform vec3 u_color;
+uniform vec2 u_point; uniform float u_radius; uniform int u_isVelocity;
+void main() {
+    vec2 p = (v_uv - u_point) * u_scale;
+    vec3 base = texture(u_target, v_uv).xyz + exp(-dot(p, p) / u_radius) * u_color;
+    outColor = (u_isVelocity == 1) ? vec4(clamp(base, -500.0, 500.0), 1.0) : vec4(clamp(base, 0.0, 1.0), 1.0);
+}
+</script>
+
+<script id="fEmitter" type="x-shader/x-fragment">#version 300 es
+precision highp float; precision highp sampler2D;
+in vec2 v_uv; out vec4 outColor;
+uniform sampler2D u_target; uniform vec2 u_scale; uniform vec3 u_color;
+uniform vec2 u_emitterPos; uniform vec2 u_targetPos; uniform int u_type;
+uniform float u_size; uniform float u_radius; uniform float u_forceMult; uniform int u_isVelocity;
+float sdLine(vec2 p, vec2 a, vec2 b) { vec2 pa = p - a, ba = b - a; float h = clamp(dot(pa, ba) / dot(ba, ba), 0.0, 1.0); return length(pa - ba * h); }
+void main() {
+    vec2 p = v_uv * u_scale, eP = u_emitterPos * u_scale, tP = u_targetPos * u_scale;
+    float dist = 0.0;
+    if (u_type == 0) dist = length(p - eP);
+    else if (u_type == 1) dist = abs(length(p - eP) - u_size);
+    else if (u_type == 2) { vec2 dir = normalize(tP - eP + vec2(0.0001)); vec2 perp = vec2(-dir.y, dir.x); dist = sdLine(p, eP + perp * u_size, eP - perp * u_size); }
+    else dist = max(0.0, length(p - eP) - u_size);
+    vec3 base = texture(u_target, v_uv).xyz + u_color * exp(-dist * dist / u_radius) * u_forceMult;
+    outColor = (u_isVelocity == 1) ? vec4(clamp(base, -500.0, 500.0), 1.0) : vec4(clamp(base, 0.0, 1.0), 1.0);
+}
+</script>
+
+<script id="fBuoyancy" type="x-shader/x-fragment">#version 300 es
+precision highp float; precision highp sampler2D;
+in vec2 v_uv; out vec4 outColor;
+uniform sampler2D u_velocity; uniform sampler2D u_density; uniform vec2 u_g; uniform float u_dt;
+void main() {
+    vec2 vel = texture(u_velocity, v_uv).xy;
+    vec3 c = texture(u_density, v_uv).rgb;
+    float h = max(c.r, max(c.g, c.b));
+    outColor = vec4(vel + u_g * h * u_dt, 0.0, 1.0);
+}
+</script>
+
+<script id="fCurl" type="x-shader/x-fragment">#version 300 es
+precision highp float; precision highp sampler2D;
+in vec2 v_uv; out vec4 outColor;
+uniform sampler2D u_velocity; uniform vec2 u_res;
+void main() {
+    vec2 t = 1.0 / u_res;
+    float L = texture(u_velocity, v_uv - vec2(t.x, 0.0)).y, R = texture(u_velocity, v_uv + vec2(t.x, 0.0)).y;
+    float B = texture(u_velocity, v_uv - vec2(0.0, t.y)).x, T = texture(u_velocity, v_uv + vec2(0.0, t.y)).x;
+    outColor = vec4(0.5 * (R - L - T + B), 0.0, 0.0, 1.0);
+}
+</script>
+
+<script id="fVorticity" type="x-shader/x-fragment">#version 300 es
+precision highp float; precision highp sampler2D;
+in vec2 v_uv; out vec4 outColor;
+uniform sampler2D u_velocity; uniform sampler2D u_curl; uniform vec2 u_res; uniform float u_vorticity; uniform float u_dt;
+//WALL
+void main() {
+    vec2 vel = texture(u_velocity, v_uv).xy;
+    if (isWall(v_uv) > 0.1) { outColor = vec4(vel, 0.0, 1.0); return; }
+    vec2 t = 1.0 / u_res;
+    float L = texture(u_curl, v_uv - vec2(t.x, 0.0)).x, R = texture(u_curl, v_uv + vec2(t.x, 0.0)).x;
+    float B = texture(u_curl, v_uv - vec2(0.0, t.y)).x, T = texture(u_curl, v_uv + vec2(0.0, t.y)).x;
+    float C = texture(u_curl, v_uv).x;
+    vec2 force = 0.5 * vec2(abs(T) - abs(B), abs(R) - abs(L));
+    force /= length(force) + 0.0001;
+    force *= u_vorticity * C;
+    force.y *= -1.0;
+    outColor = vec4(vel + force * u_dt, 0.0, 1.0);
+}
+</script>
+
+<script id="fDivergence" type="x-shader/x-fragment">#version 300 es
+precision highp float; precision highp sampler2D;
+in vec2 v_uv; out vec4 outColor;
+uniform sampler2D u_velocity; uniform vec2 u_res;
+//WALL
+void main() {
+    vec2 t = 1.0 / u_res;
+    vec2 uvL = v_uv - vec2(t.x, 0.0), uvR = v_uv + vec2(t.x, 0.0), uvB = v_uv - vec2(0.0, t.y), uvT = v_uv + vec2(0.0, t.y);
+    float L = texture(u_velocity, uvL).x * (1.0 - isWall(uvL));
+    float R = texture(u_velocity, uvR).x * (1.0 - isWall(uvR));
+    float B = texture(u_velocity, uvB).y * (1.0 - isWall(uvB));
+    float T = texture(u_velocity, uvT).y * (1.0 - isWall(uvT));
+    outColor = vec4(0.5 * (R - L + T - B), 0.0, 0.0, 1.0);
+}
+</script>
+
+<script id="fClear" type="x-shader/x-fragment">#version 300 es
+precision highp float; precision highp sampler2D;
+in vec2 v_uv; out vec4 outColor;
+uniform sampler2D u_tex; uniform float u_value;
+void main() { outColor = texture(u_tex, v_uv) * u_value; }
+</script>
+
+<script id="fJacobi" type="x-shader/x-fragment">#version 300 es
+precision highp float; precision highp sampler2D;
+in vec2 v_uv; out vec4 outColor;
+uniform sampler2D u_pressure; uniform sampler2D u_divergence; uniform vec2 u_res;
+//WALL
+void main() {
+    vec2 t = 1.0 / u_res;
+    vec2 uvL = v_uv - vec2(t.x, 0.0), uvR = v_uv + vec2(t.x, 0.0), uvB = v_uv - vec2(0.0, t.y), uvT = v_uv + vec2(0.0, t.y);
+    float pC = texture(u_pressure, v_uv).x;
+    float pL = mix(texture(u_pressure, uvL).x, pC, isWall(uvL));
+    float pR = mix(texture(u_pressure, uvR).x, pC, isWall(uvR));
+    float pB = mix(texture(u_pressure, uvB).x, pC, isWall(uvB));
+    float pT = mix(texture(u_pressure, uvT).x, pC, isWall(uvT));
+    float p = (pL + pR + pB + pT - texture(u_divergence, v_uv).x) * 0.25;
+    outColor = vec4(clamp(p, -10000.0, 10000.0), 0.0, 0.0, 1.0);
+}
+</script>
+
+<script id="fGradient" type="x-shader/x-fragment">#version 300 es
+precision highp float; precision highp sampler2D;
+in vec2 v_uv; out vec4 outColor;
+uniform sampler2D u_velocity; uniform sampler2D u_pressure; uniform vec2 u_res;
+//WALL
+void main() {
+    float wall = isWall(v_uv);
+    if (wall > 0.95) { outColor = vec4(0.0); return; }
+    vec2 t = 1.0 / u_res;
+    vec2 uvL = v_uv - vec2(t.x, 0.0), uvR = v_uv + vec2(t.x, 0.0), uvB = v_uv - vec2(0.0, t.y), uvT = v_uv + vec2(0.0, t.y);
+    float pC = texture(u_pressure, v_uv).x;
+    float pL = mix(texture(u_pressure, uvL).x, pC, isWall(uvL));
+    float pR = mix(texture(u_pressure, uvR).x, pC, isWall(uvR));
+    float pB = mix(texture(u_pressure, uvB).x, pC, isWall(uvB));
+    float pT = mix(texture(u_pressure, uvT).x, pC, isWall(uvT));
+    vec2 vel = texture(u_velocity, v_uv).xy - 0.5 * vec2(pR - pL, pT - pB);
+    vel *= clamp(1.0 - wall, 0.0, 1.0);
+    float speed = length(vel);
+    if (speed > 500.0) vel = vel / speed * 500.0;
+    outColor = vec4(vel, 0.0, 1.0);
+}
+</script>
+
+<script id="fRender" type="x-shader/x-fragment">#version 300 es
+precision highp float; precision highp sampler2D;
+in vec2 v_uv; out vec4 outColor;
+uniform sampler2D u_density; uniform vec2 u_res; uniform vec2 u_scale;
+uniform float u_edgeSharpness; uniform int u_cleanMode; uniform float u_dyeExposure;
+uniform int u_showMarkers; uniform vec2 u_emPos; uniform vec2 u_tgPos;
+//WALL
+float hAt(vec2 uv) { vec3 c = texture(u_density, uv).rgb; return max(c.r, max(c.g, c.b)); }
+void main() {
+    vec2 texel = 1.0 / u_res;
+    vec3 c = texture(u_density, v_uv).rgb;
+    float wallPresence = isWall(v_uv);
+    vec3 finalColor;
+    if (u_cleanMode == 1) {
+        finalColor = c * u_dyeExposure;
+    } else {
+        float h = max(c.r, max(c.g, c.b));
+        float hL = hAt(v_uv - vec2(texel.x, 0.0)), hR = hAt(v_uv + vec2(texel.x, 0.0));
+        float hD = hAt(v_uv - vec2(0.0, texel.y)), hU = hAt(v_uv + vec2(0.0, texel.y));
+        vec3 normal = normalize(vec3((hL - hR) * u_edgeSharpness, (hD - hU) * u_edgeSharpness, 1.0));
+        vec3 lightDir = normalize(vec3(0.5, 0.5, 1.0));
+        float diff = max(dot(normal, lightDir), 0.0);
+        vec3 halfDir = normalize(lightDir + vec3(0.0, 0.0, 1.0));
+        float spec = pow(max(dot(normal, halfDir), 0.0), 64.0) * smoothstep(0.0, 0.05, h);
+        vec3 waterColor = mix(vec3(0.02, 0.08, 0.15), vec3(0.1, 0.3, 0.5), h * 0.3);
+        finalColor = waterColor * (0.6 + 0.4 * diff) + spec * 1.5;
+        finalColor = mix(finalColor, c * u_dyeExposure, smoothstep(0.0, 0.4, h) * 0.8);
+    }
+    if (wallPresence > 0.5) finalColor = finalColor * 0.15 + vec3(0.13, 0.17, 0.23);
+
+    if (u_showMarkers == 1) {
+        vec2 p = v_uv * u_scale, emP = u_emPos * u_scale, tgP = u_tgPos * u_scale;
+        float dE = abs(length(p - emP) - 0.03);
+        if (dE < 0.004) finalColor = mix(finalColor, vec3(0.1, 1.0, 0.4), 0.85);
+        vec2 d = abs(p - tgP);
+        if ((d.x < 0.03 && d.y < 0.004) || (d.y < 0.03 && d.x < 0.004)) finalColor = mix(finalColor, vec3(1.0, 0.25, 0.35), 0.85);
+        vec2 pa = p - emP, ba = tgP - emP;
+        float hl = clamp(dot(pa, ba) / max(dot(ba, ba), 1e-6), 0.0, 1.0);
+        if (length(pa - ba * hl) < 0.0018 && sin(hl * 60.0) > 0.0) finalColor = mix(finalColor, vec3(1.0), 0.35);
+    }
+    outColor = vec4(finalColor, 1.0);
+}
+</script>
+
+<!-- ======================= APP ======================= -->
+<script>
+(() => {
+'use strict';
+const canvas = document.getElementById('sim');
+const fatal = msg => { const f = document.getElementById('fatal'); f.style.display = 'flex'; f.textContent = msg; };
+const gl = canvas.getContext('webgl2', { preserveDrawingBuffer: true, antialias: false, alpha: false, powerPreference: 'high-performance' });
+if (!gl) { fatal("This phone's browser engine doesn't support WebGL2, which the fluid simulation needs. Updating Android System WebView (Play Store) usually fixes this."); return; }
+canvas.addEventListener('webglcontextlost', e => { e.preventDefault(); }, false);
+canvas.addEventListener('webglcontextrestored', () => location.reload(), false);
+
+/* ---------------- Settings ---------------- */
+const DEF = {
+  quality: 256, iters: 25, dt: 0.015, velDiss: 0.998, denDiss: 0.995, vort: 15,
+  brushMode: 0, radius: 0.002, force: 25, exposure: 1.0, usePressure: true, pMin: 0.3, pMax: 1.0,
+  colorMode: 'rainbow', color: '#2dd4bf',
+  tilt: true, tiltStrength: 25, shake: true, haptics: true,
+  sharp: 50, clean: false,
+  emitter: false, emType: 0, emSize: 0.1, wave: 1, freq: 5, waveEq: 'Math.sin(t*5)*Math.cos(t*2)', emForce: 400, emColor: '#10b981',
+  emAuto: false, emEqX: '0.5 + Math.sin(t*0.5)*0.3', emEqY: '0.5 + Math.cos(t*0.5)*0.3',
+  tgAuto: false, tgEqX: '0.5 + Math.sin(t*0.3)*0.2', tgEqY: '0.5 + Math.cos(t*0.4)*0.2', showHandles: true,
+  obstacles: false, topoMode: 'voronoi', topoDensity: 8, topoJitter: 60
+};
+const PRESETS = {
+  'Water wakes': {},
+  'Ink': { denDiss: 0.999, velDiss: 0.995, vort: 5, clean: true, exposure: 1.2, radius: 0.0015, force: 20 },
+  'Smoke': { denDiss: 0.99, velDiss: 0.999, vort: 32, clean: true, radius: 0.003, force: 30 },
+  'Calm pond': { dt: 0.008, vort: 3, velDiss: 0.99, denDiss: 0.997, sharp: 70, brushMode: 0 },
+  'Chaos': { vort: 45, force: 80, dt: 0.03, iters: 12, velDiss: 0.999 },
+  'Lava lamp': { clean: true, tilt: true, tiltStrength: 60, vort: 8, denDiss: 0.9995, velDiss: 0.996, radius: 0.004, force: 12, exposure: 1.3 },
+};
+let S;
+try { S = Object.assign({}, DEF, JSON.parse(localStorage.getItem('ww-settings') || '{}')); } catch (e) { S = Object.assign({}, DEF); }
+let saveTimer = 0;
+const persist = () => { clearTimeout(saveTimer); saveTimer = setTimeout(() => { try { localStorage.setItem('ww-settings', JSON.stringify(S)); } catch (e) {} }, 300); };
+
+/* ---------------- GL setup ---------------- */
+const wallCode = document.getElementById('sharedWallLogic').text;
+function compile(type, id) {
+  let src = document.getElementById(id).text.trim().replace('//WALL', wallCode);
+  const sh = gl.createShader(type); gl.shaderSource(sh, src); gl.compileShader(sh);
+  if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) console.error(id, gl.getShaderInfoLog(sh));
+  return sh;
+}
+const vs = compile(gl.VERTEX_SHADER, 'vShader');
+const progs = {};
+for (const k of ['fAdvect','fSplat','fEmitter','fBuoyancy','fCurl','fVorticity','fDivergence','fClear','fJacobi','fGradient','fRender']) {
+  const p = gl.createProgram(); gl.attachShader(p, vs); gl.attachShader(p, compile(gl.FRAGMENT_SHADER, k));
+  gl.bindAttribLocation(p, 0, 'a_position'); gl.linkProgram(p);
+  if (!gl.getProgramParameter(p, gl.LINK_STATUS)) console.error(k, gl.getProgramInfoLog(p));
+  progs[k] = { p, locs: {} };
+}
+const quad = gl.createBuffer();
+gl.bindBuffer(gl.ARRAY_BUFFER, quad);
+gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1,-1, 1,-1, -1,1, 1,1]), gl.STATIC_DRAW);
+gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+
+// Pick a float format the GPU can actually render into (many phones can't do 32-bit float targets).
+gl.getExtension('EXT_color_buffer_float');
+gl.getExtension('EXT_color_buffer_half_float');
+const floatLinear = !!gl.getExtension('OES_texture_float_linear');
+function canRender(intFmt, type) {
+  const t = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, t);
+  gl.texImage2D(gl.TEXTURE_2D, 0, intFmt, 4, 4, 0, gl.RGBA, type, null);
+  const f = gl.createFramebuffer(); gl.bindFramebuffer(gl.FRAMEBUFFER, f);
+  gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, t, 0);
+  const ok = gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.deleteFramebuffer(f); gl.deleteTexture(t);
+  return ok;
+}
+let FMT = null;
+if (canRender(gl.RGBA16F, gl.HALF_FLOAT)) FMT = { i: gl.RGBA16F, t: gl.HALF_FLOAT, linear: true };
+else if (canRender(gl.RGBA32F, gl.FLOAT)) FMT = { i: gl.RGBA32F, t: gl.FLOAT, linear: floatLinear };
+if (!FMT) { fatal("This phone's graphics chip can't render to floating-point textures, which the fluid simulation needs."); return; }
+
+let W = 0, H = 0;           // simulation grid
+let velocity, density, pressure, divergence, curlTex, texTopo;
+const allTex = [];
+function createTex(intFmt, type, w, h, linear) {
+  const t = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, t);
+  const f = linear ? gl.LINEAR : gl.NEAREST;
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, f); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, f);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  gl.texImage2D(gl.TEXTURE_2D, 0, intFmt, w, h, 0, gl.RGBA, type, null);
+  allTex.push(t); return t;
+}
+function single() {
+  const tex = createTex(FMT.i, FMT.t, W, H, FMT.linear);
+  const fbo = gl.createFramebuffer(); gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+  gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+  gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT);
+  return { tex, fbo };
+}
+function double() { return { read: single(), write: single(), swap() { const t = this.read; this.read = this.write; this.write = t; } }; }
+
+function allocate() {
+  while (allTex.length) gl.deleteTexture(allTex.pop());
+  velocity = double(); density = double(); pressure = double();
+  divergence = single(); curlTex = single();
+  texTopo = createTex(gl.RGBA8, gl.UNSIGNED_BYTE, W, H, true);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+}
+
+function run(name, uni, textures, target) {
+  const pr = progs[name]; gl.useProgram(pr.p);
+  for (const u in uni) {
+    let loc = pr.locs[u];
+    if (loc === undefined) loc = pr.locs[u] = gl.getUniformLocation(pr.p, u);
+    if (loc === null) continue;
+    const v = uni[u], t = v[0];
+    if (t === 'i') gl.uniform1i(loc, v[1]); else if (t === 'f') gl.uniform1f(loc, v[1]);
+    else if (t === '2f') gl.uniform2f(loc, v[1], v[2]); else if (t === '3f') gl.uniform3f(loc, v[1], v[2], v[3]);
+  }
+  for (let i = 0; i < textures.length; i++) { gl.activeTexture(gl.TEXTURE0 + i); gl.bindTexture(gl.TEXTURE_2D, textures[i]); }
+  if (target) { gl.bindFramebuffer(gl.FRAMEBUFFER, target.fbo); gl.viewport(0, 0, W, H); }
+  else { gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(0, 0, canvas.width, canvas.height); }
+  gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+}
+
+/* ---------------- Sizing ---------------- */
+let scaleX = 1, scaleY = 1; // grid uv -> "short side" units
+function resizeCanvas() {
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  canvas.width = Math.round(innerWidth * dpr); canvas.height = Math.round(innerHeight * dpr);
+}
+function initGrids() {
+  resizeCanvas();
+  const short = S.quality, w = innerWidth, h = innerHeight;
+  if (w <= h) { W = short; H = Math.round(short * h / w); } else { H = short; W = Math.round(short * w / h); }
+  const m = Math.min(W, H); scaleX = W / m; scaleY = H / m;
+  allocate(); topoJitter = {}; updateTopo();
+}
+
+/* ---------------- Obstacles (Voronoi / Delaunay walls) ---------------- */
+let topoJitter = {};
+function updateTopo() {
+  const c = document.createElement('canvas'); c.width = W; c.height = H;
+  const ctx = c.getContext('2d');
+  ctx.fillStyle = 'black'; ctx.fillRect(0, 0, W, H);
+  if (S.obstacles && window.d3 && d3.Delaunay) {
+    const rs = Math.min(W, H) / 256;
+    const spacing = (24 - S.topoDensity) * 2 * rs;
+    const jit = (S.topoJitter / 100) * spacing * 0.8;
+    const pts = [];
+    for (let x = -spacing; x <= W + spacing; x += spacing) for (let y = -spacing; y <= H + spacing; y += spacing) {
+      const k = Math.round(x) + ',' + Math.round(y);
+      if (!topoJitter[k]) topoJitter[k] = { dx: Math.random() * 2 - 1, dy: Math.random() * 2 - 1 };
+      pts.push([x + topoJitter[k].dx * jit, y + topoJitter[k].dy * jit]);
+    }
+    const del = d3.Delaunay.from(pts);
+    ctx.strokeStyle = 'white'; ctx.lineWidth = 3 * rs; ctx.filter = `blur(${1.5 * rs}px)`;
+    ctx.beginPath();
+    if (S.topoMode === 'voronoi') del.voronoi([-spacing, -spacing, W + spacing, H + spacing]).render(ctx); else del.render(ctx);
+    ctx.stroke(); ctx.filter = 'none';
+  }
+  gl.bindTexture(gl.TEXTURE_2D, texTopo);
+  gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
+  gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, gl.RGBA, gl.UNSIGNED_BYTE, c);
+  gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+}
+
+/* ---------------- Colour helpers ---------------- */
+function hexToRgb(hex) { const n = parseInt(hex.slice(1), 16); return [(n >> 16 & 255) / 255, (n >> 8 & 255) / 255, (n & 255) / 255]; }
+function hsl(h, s, l) {
+  h = ((h % 1) + 1) % 1; const a = s * Math.min(l, 1 - l);
+  const f = n => { const k = (n + h * 12) % 12; return l - a * Math.max(-1, Math.min(k - 3, 9 - k, 1)); };
+  return [f(0), f(8), f(4)];
+}
+const PALETTE = ['#ffffff','#f87171','#fb923c','#facc15','#a3e635','#4ade80','#2dd4bf','#22d3ee','#60a5fa','#818cf8','#c084fc','#f472b6','#fb7185','#fde68a','#94a3b8','#0ea5e9'];
+const FINGER_COLORS = ['#22d3ee','#f472b6','#facc15','#4ade80','#a78bfa','#fb923c','#60a5fa','#f87171','#2dd4bf','#e879f9'];
+let fingerSeq = 0, simTime = 0;
+function colorForFinger(ptr) {
+  if (S.colorMode === 'single') return hexToRgb(S.color);
+  if (S.colorMode === 'finger') return hexToRgb(ptr.fcolor);
+  return hsl(simTime * 0.6 + ptr.hueOff, 0.9, 0.55);
+}
+
+/* ---------------- Touch / pen input ---------------- */
+const pointers = new Map();
+let activeDrag = null;
+const emUV = { x: 0.5, y: 0.25 }, tgUV = { x: 0.5, y: 0.6 };
+function toGrid(e) {
+  const r = canvas.getBoundingClientRect();
+  return { x: (e.clientX - r.left) / r.width * W, y: (1 - (e.clientY - r.top) / r.height) * H };
+}
+function pressureMod(e) {
+  if (!S.usePressure) return 1;
+  if (e.pointerType === 'pen' && e.pressure > 0) return S.pMin + e.pressure * (S.pMax - S.pMin);
+  return S.pMax;
+}
+canvas.addEventListener('pointerdown', e => {
+  e.preventDefault(); poke();
+  try { canvas.setPointerCapture(e.pointerId); } catch (_) {}
+  const g = toGrid(e);
+  if (S.emitter && S.showHandles && pointers.size === 0) {
+    const u = g.x / W, v = g.y / H;
+    const dE = Math.hypot((u - emUV.x) * scaleX, (v - emUV.y) * scaleY);
+    const dT = Math.hypot((u - tgUV.x) * scaleX, (v - tgUV.y) * scaleY);
+    if (Math.min(dE, dT) < 0.07) { activeDrag = { id: e.pointerId, node: dE <= dT ? 'em' : 'tg' }; buzz(12); return; }
+  }
+  const ptr = { x: g.x, y: g.y, px: g.x, py: g.y, path: [], pmod: pressureMod(e), travel: 0,
+    fcolor: FINGER_COLORS[fingerSeq % FINGER_COLORS.length], hueOff: (fingerSeq * 0.17) % 1, fresh: true };
+  fingerSeq++;
+  pointers.set(e.pointerId, ptr);
+}, { passive: false });
+
+canvas.addEventListener('pointermove', e => {
+  if (activeDrag && activeDrag.id === e.pointerId) {
+    const g = toGrid(e);
+    const n = activeDrag.node === 'em' ? emUV : tgUV;
+    n.x = Math.max(0, Math.min(1, g.x / W)); n.y = Math.max(0, Math.min(1, g.y / H));
+    return;
+  }
+  const ptr = pointers.get(e.pointerId); if (!ptr) return;
+  const evs = e.getCoalescedEvents ? e.getCoalescedEvents() : [e];
+  for (const ev of (evs.length ? evs : [e])) {
+    const g = toGrid(ev);
+    ptr.path.push(g);
+    ptr.travel += Math.hypot(g.x - ptr.x, g.y - ptr.y) * (innerWidth / W);
+    ptr.x = g.x; ptr.y = g.y;
+  }
+  ptr.pmod = pressureMod(e);
+  if (S.haptics && ptr.travel > 45) { ptr.travel = 0; buzz(4); }
+}, { passive: true });
+
+function endPointer(e) {
+  if (activeDrag && activeDrag.id === e.pointerId) { activeDrag = null; return; }
+  pointers.delete(e.pointerId);
+}
+canvas.addEventListener('pointerup', endPointer);
+canvas.addEventListener('pointercancel', endPointer);
+canvas.addEventListener('contextmenu', e => e.preventDefault());
+
+let lastBuzz = 0;
+function buzz(ms) {
+  if (!S.haptics || !navigator.vibrate) return;
+  const now = performance.now(); if (now - lastBuzz < 45) return;
+  lastBuzz = now; try { navigator.vibrate(ms); } catch (_) {}
+}
+
+function splat(x, y, dx, dy, rgb, pmod) {
+  const rad = S.radius * pmod, mode = +S.brushMode;
+  if (mode === 0 || mode === 2) {
+    run('fSplat', { u_target: ['i', 0], u_scale: ['2f', scaleX, scaleY], u_point: ['2f', x / W, y / H],
+      u_color: ['3f', dx * S.force, dy * S.force, 0], u_radius: ['f', rad], u_isVelocity: ['i', 1] }, [velocity.read.tex], velocity.write);
+    velocity.swap();
+  }
+  if (mode === 0 || mode === 1) {
+    run('fSplat', { u_target: ['i', 0], u_scale: ['2f', scaleX, scaleY], u_point: ['2f', x / W, y / H],
+      u_color: ['3f', rgb[0], rgb[1], rgb[2]], u_radius: ['f', rad], u_isVelocity: ['i', 0] }, [density.read.tex], density.write);
+    density.swap();
+  }
+}
+
+// Once per frame: turn each finger's path since the last frame into a few smooth splats.
+function applyPointers() {
+  const step = Math.max(2, Math.sqrt(S.radius) * Math.min(W, H) * 0.5);
+  for (const ptr of pointers.values()) {
+    const rgb = colorForFinger(ptr);
+    if (ptr.fresh) { ptr.fresh = false; if (!ptr.path.length) { splat(ptr.px, ptr.py, 0, 0, rgb, ptr.pmod); continue; } }
+    if (!ptr.path.length) continue;
+    const end = ptr.path[ptr.path.length - 1];
+    let vx = end.x - ptr.px, vy = end.y - ptr.py;
+    const dist = Math.hypot(vx, vy);
+    let cvx = vx, cvy = vy;
+    if (dist > 20) { cvx = vx / dist * 20; cvy = vy / dist * 20; }
+    const n = Math.min(8, Math.max(1, Math.ceil(dist / step)));
+    const k = n === 1 ? 1 : Math.min(1, 2.2 / n);
+    // Walk along the recorded path for accurate curves.
+    const pts = [{ x: ptr.px, y: ptr.py }, ...ptr.path];
+    for (let i = 1; i <= n; i++) {
+      const q = pts[Math.min(pts.length - 1, Math.round(i / n * (pts.length - 1)))];
+      splat(q.x, q.y, cvx * k, cvy * k, rgb, ptr.pmod);
+    }
+    ptr.px = end.x; ptr.py = end.y; ptr.path.length = 0;
+  }
+}
+
+/* ---------------- Tilt & shake ---------------- */
+let grav = { x: 0, y: 0 };
+let shakeHits = [];
+window.addEventListener('devicemotion', e => {
+  const a = e.accelerationIncludingGravity;
+  if (a && a.x !== null) {
+    // Device axes: x to the right, y to the top of the screen. Gravity pulls opposite the measured reaction.
+    let gx = -(a.x || 0) / 9.81, gy = -(a.y || 0) / 9.81;
+    const l = Math.hypot(gx, gy); if (l > 1) { gx /= l; gy /= l; }
+    grav.x += (gx - grav.x) * 0.2; grav.y += (gy - grav.y) * 0.2;
+  }
+  const lin = e.acceleration;
+  if (S.shake && lin && lin.x !== null) {
+    const m = Math.hypot(lin.x || 0, lin.y || 0, lin.z || 0);
+    const now = performance.now();
+    if (m > 22) {
+      if (!shakeHits.length || now - shakeHits[shakeHits.length - 1] > 120) shakeHits.push(now);
+      shakeHits = shakeHits.filter(t => now - t < 900);
+      if (shakeHits.length >= 3) { shakeHits = []; fadeOut(); toast('Shaken clear'); buzz(40); }
+    }
+  }
+});
+
+/* ---------------- Emitter ---------------- */
+function evalEq(src, t, fallback) {
+  try { const v = new Function('t', 'Math', 'return (' + src + ');')(t, Math); return Number.isFinite(v) ? v : fallback; } catch (_) { return fallback; }
+}
+function waveValue(t) {
+  const ph = t * S.freq;
+  switch (+S.wave) {
+    case 0: return 1;
+    case 1: return Math.sin(ph) * 0.5 + 0.5;
+    case 2: return Math.sin(ph) > 0 ? 1 : 0;
+    case 3: return Math.abs((ph / Math.PI) % 2 - 1);
+    case 4: return (ph % (Math.PI * 2)) < 0.5 ? 1 : 0;
+    case 5: return evalEq(S.waveEq, t, 0);
+  }
+  return 1;
+}
+function runEmitter(dt) {
+  if (!S.emitter) return;
+  if (S.emAuto) { emUV.x = evalEq(S.emEqX, simTime, 0.5); emUV.y = evalEq(S.emEqY, simTime, 0.5); }
+  if (S.tgAuto) { tgUV.x = evalEq(S.tgEqX, simTime, 0.5); tgUV.y = evalEq(S.tgEqY, simTime, 0.5); }
+  const fm = waveValue(simTime);
+  if (Math.abs(fm) < 0.001) return;
+  const dx = (tgUV.x - emUV.x) * scaleX, dy = (tgUV.y - emUV.y) * scaleY;
+  const d = Math.hypot(dx, dy) + 1e-4;
+  const vX = dx / d * S.emForce * dt * 60, vY = dy / d * S.emForce * dt * 60;
+  const rgb = hexToRgb(S.emColor);
+  const u = { u_target: ['i', 0], u_scale: ['2f', scaleX, scaleY], u_emitterPos: ['2f', emUV.x, emUV.y], u_targetPos: ['2f', tgUV.x, tgUV.y],
+    u_type: ['i', +S.emType], u_size: ['f', S.emSize], u_radius: ['f', 0.0002], u_forceMult: ['f', fm] };
+  run('fEmitter', Object.assign({}, u, { u_color: ['3f', vX / 60, vY / 60, 0], u_isVelocity: ['i', 1] }), [velocity.read.tex], velocity.write); velocity.swap();
+  run('fEmitter', Object.assign({}, u, { u_color: ['3f', rgb[0], rgb[1], rgb[2]], u_isVelocity: ['i', 0] }), [density.read.tex], density.write); density.swap();
+}
+
+/* ---------------- Simulation step ---------------- */
+let fadeFrames = 0;
+function fadeOut() { fadeFrames = 24; }
+function clearAll() {
+  for (const fb of [velocity.read, velocity.write, density.read, density.write, pressure.read, pressure.write]) {
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fb.fbo); gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT);
+  }
+}
+function step() {
+  const dt = S.dt; if (dt <= 0) return;
+  simTime += dt;
+  runEmitter(dt);
+  const wall = { u_topo: ['i', 3], u_useTopo: ['i', S.obstacles ? 1 : 0], u_res: ['2f', W, H] };
+
+  run('fAdvect', Object.assign({ u_velocity: ['i', 0], u_source: ['i', 0], u_dt: ['f', dt], u_dissipation: ['f', S.velDiss] }, wall),
+    [velocity.read.tex, velocity.read.tex, velocity.read.tex, texTopo], velocity.write); velocity.swap();
+  run('fAdvect', Object.assign({ u_velocity: ['i', 0], u_source: ['i', 1], u_dt: ['f', dt], u_dissipation: ['f', fadeFrames > 0 ? 0.82 : S.denDiss] }, wall),
+    [velocity.read.tex, density.read.tex, density.read.tex, texTopo], density.write); density.swap();
+
+  if (S.tilt && (Math.abs(grav.x) + Math.abs(grav.y)) > 0.02) {
+    const k = S.tiltStrength * 0.4;
+    run('fBuoyancy', { u_velocity: ['i', 0], u_density: ['i', 1], u_g: ['2f', grav.x * k, grav.y * k], u_dt: ['f', dt] },
+      [velocity.read.tex, density.read.tex], velocity.write); velocity.swap();
+  }
+  if (fadeFrames > 0) {
+    fadeFrames--;
+    run('fClear', { u_tex: ['i', 0], u_value: ['f', 0.85] }, [velocity.read.tex], velocity.write); velocity.swap();
+  }
+
+  run('fCurl', { u_velocity: ['i', 0], u_res: ['2f', W, H] }, [velocity.read.tex], curlTex);
+  run('fVorticity', Object.assign({ u_velocity: ['i', 0], u_curl: ['i', 1], u_vorticity: ['f', S.vort], u_dt: ['f', dt] }, wall),
+    [velocity.read.tex, curlTex.tex, curlTex.tex, texTopo], velocity.write); velocity.swap();
+  run('fDivergence', Object.assign({ u_velocity: ['i', 0] }, wall), [velocity.read.tex, velocity.read.tex, velocity.read.tex, texTopo], divergence);
+  run('fClear', { u_tex: ['i', 0], u_value: ['f', 0.8] }, [pressure.read.tex], pressure.write); pressure.swap();
+  for (let i = 0; i < S.iters; i++) {
+    run('fJacobi', Object.assign({ u_pressure: ['i', 0], u_divergence: ['i', 1] }, wall), [pressure.read.tex, divergence.tex, divergence.tex, texTopo], pressure.write);
+    pressure.swap();
+  }
+  run('fGradient', Object.assign({ u_velocity: ['i', 0], u_pressure: ['i', 1] }, wall), [velocity.read.tex, pressure.read.tex, pressure.read.tex, texTopo], velocity.write);
+  velocity.swap();
+}
+
+let hideMarkers = false;
+function render() {
+  run('fRender', {
+    u_density: ['i', 0], u_topo: ['i', 3], u_useTopo: ['i', S.obstacles ? 1 : 0], u_res: ['2f', W, H], u_scale: ['2f', scaleX, scaleY],
+    u_edgeSharpness: ['f', S.sharp], u_cleanMode: ['i', S.clean ? 1 : 0], u_dyeExposure: ['f', S.exposure],
+    u_showMarkers: ['i', (S.emitter && S.showHandles && !hideMarkers) ? 1 : 0], u_emPos: ['2f', emUV.x, emUV.y], u_tgPos: ['2f', tgUV.x, tgUV.y]
+  }, [density.read.tex, density.read.tex, density.read.tex, texTopo], null);
+}
+
+let paused = false;
+function frame() {
+  applyPointers();
+  if (!paused) step();
+  render();
+  requestAnimationFrame(frame);
+}
+
+/* ---------------- UI chrome ---------------- */
+const $ = id => document.getElementById(id);
+let idleTimer = 0;
+function poke() {
+  $('fabs').classList.remove('idle'); $('modeChip').classList.remove('idle');
+  clearTimeout(idleTimer);
+  idleTimer = setTimeout(() => { if (!sheetOpen) { $('fabs').classList.add('idle'); $('modeChip').classList.add('idle'); } }, 3500);
+}
+let toastTimer = 0;
+function toast(msg) { const t = $('toast'); t.textContent = msg; t.style.opacity = 1; clearTimeout(toastTimer); toastTimer = setTimeout(() => t.style.opacity = 0, 1800); }
+
+$('btnClear').onclick = () => { clearAll(); buzz(20); poke(); };
+$('btnPause').onclick = () => {
+  paused = !paused; $('btnPause').classList.toggle('on', paused);
+  $('pauseIcon').innerHTML = paused ? '<path d="M7 5l12 7-12 7z"/>' : '<path d="M9 5v14M15 5v14"/>';
+  toast(paused ? 'Paused (you can still paint)' : 'Running'); poke();
+};
+$('btnSnap').onclick = () => { savePicture(); poke(); };
+
+const BRUSH_NAMES = ['Wake + Dye', 'Dye only', 'Wake only'];
+const COLOR_NAMES = { rainbow: 'Rainbow', finger: 'Per finger', single: 'One colour' };
+function refreshChips() {
+  $('brushChip').textContent = BRUSH_NAMES[+S.brushMode];
+  $('colorLabel').textContent = COLOR_NAMES[S.colorMode];
+  const dot = $('colorDot');
+  dot.style.background = S.colorMode === 'single' ? S.color : S.colorMode === 'finger'
+    ? 'conic-gradient(#22d3ee 0 33%, #f472b6 0 66%, #facc15 0)' : 'conic-gradient(red, yellow, lime, cyan, blue, magenta, red)';
+}
+$('brushChip').onclick = () => { S.brushMode = (+S.brushMode + 1) % 3; changed('brushMode'); toast(BRUSH_NAMES[S.brushMode]); poke(); };
+$('colorChip').onclick = () => {
+  const order = ['rainbow', 'finger', 'single']; S.colorMode = order[(order.indexOf(S.colorMode) + 1) % 3];
+  changed('colorMode'); toast(COLOR_NAMES[S.colorMode]); poke();
+};
+
+let sheetOpen = false;
+function openSheet(o) { sheetOpen = o; $('sheet').classList.toggle('open', o); $('scrim').style.display = o ? 'block' : 'none'; poke(); }
+$('btnSettings').onclick = () => openSheet(!sheetOpen);
+$('scrim').onclick = () => openSheet(false);
+$('scrim').addEventListener('touchstart', () => openSheet(false), { passive: true });
+// Swipe the sheet down by its handle to close.
+(() => { let y0 = null; const head = [$('sheet').querySelector('.grab'), $('sheet').querySelector('.sheet-head')];
+  head.forEach(h => { h.addEventListener('touchstart', e => y0 = e.touches[0].clientY, { passive: true });
+    h.addEventListener('touchend', e => { if (y0 !== null && e.changedTouches[0].clientY - y0 > 40) openSheet(false); y0 = null; }); }); })();
+// Android back button: close the settings sheet first (called from MainActivity).
+window.__back = () => { if (sheetOpen) { openSheet(false); return true; } return false; };
+
+/* ---------------- Settings sheet builder ---------------- */
+const body = $('sheetBody');
+const binders = {};
+function section(title, open) {
+  const d = document.createElement('details'); if (open) d.open = true;
+  d.innerHTML = `<summary>${title}</summary>`; const s = document.createElement('div'); s.className = 'sec'; d.appendChild(s); body.appendChild(d); return s;
+}
+function fmt(v, digits) { return (+v).toFixed(digits); }
+function slider(sec, key, label, min, max, step, digits, note) {
+  const r = document.createElement('div'); r.className = 'row';
+  r.innerHTML = `<label><span>${label}</span><span class="v"></span></label><input type="range" min="${min}" max="${max}" step="${step}">` + (note ? `<div class="note">${note}</div>` : '');
+  const inp = r.querySelector('input'), out = r.querySelector('.v');
+  const sync = () => { inp.value = S[key]; out.textContent = fmt(S[key], digits); };
+  inp.addEventListener('input', () => { S[key] = parseFloat(inp.value); out.textContent = fmt(S[key], digits); changed(key); });
+  binders[key] = sync; sync(); sec.appendChild(r); return r;
+}
+function toggle(sec, key, label, note) {
+  const r = document.createElement('div');
+  r.innerHTML = `<label class="tog"><span>${label}</span><input type="checkbox"></label>` + (note ? `<div class="note" style="margin-top:2px">${note}</div>` : '');
+  const inp = r.querySelector('input');
+  const sync = () => inp.checked = !!S[key];
+  inp.addEventListener('change', () => { S[key] = inp.checked; changed(key); });
+  binders[key] = sync; sync(); sec.appendChild(r); return r;
+}
+function seg(sec, key, label, opts) {
+  const r = document.createElement('div'); r.className = 'row';
+  r.innerHTML = (label ? `<label><span>${label}</span></label>` : '') + '<div class="seg"></div>';
+  const box = r.querySelector('.seg');
+  const btns = opts.map(([v, t]) => { const b = document.createElement('button'); b.textContent = t;
+    b.onclick = () => { S[key] = typeof DEF[key] === 'number' ? +v : v; sync(); changed(key); }; box.appendChild(b); return [v, b]; });
+  const sync = () => btns.forEach(([v, b]) => b.classList.toggle('sel', String(S[key]) === String(v)));
+  binders[key] = sync; sync(); sec.appendChild(r); return r;
+}
+function select(sec, key, label, opts) {
+  const r = document.createElement('div'); r.className = 'row';
+  r.innerHTML = `<label><span>${label}</span></label><select>${opts.map(([v, t]) => `<option value="${v}">${t}</option>`).join('')}</select>`;
+  const el = r.querySelector('select');
+  const sync = () => el.value = S[key];
+  el.addEventListener('change', () => { S[key] = typeof DEF[key] === 'number' ? +el.value : el.value; changed(key); });
+  binders[key] = sync; sync(); sec.appendChild(r); return r;
+}
+function textIn(sec, key, label) {
+  const r = document.createElement('div'); r.className = 'row';
+  r.innerHTML = `<label><span>${label}</span></label><input type="text" spellcheck="false" autocapitalize="off" autocomplete="off">`;
+  const el = r.querySelector('input');
+  const sync = () => el.value = S[key];
+  el.addEventListener('change', () => { S[key] = el.value; changed(key); });
+  binders[key] = sync; sync(); sec.appendChild(r); return r;
+}
+function colorIn(sec, key, label) {
+  const r = document.createElement('div'); r.className = 'colorrow';
+  r.innerHTML = `<span>${label}</span><input type="color">`;
+  const el = r.querySelector('input');
+  const sync = () => el.value = S[key];
+  el.addEventListener('input', () => { S[key] = el.value; changed(key); });
+  binders[key] = sync; sync(); sec.appendChild(r); return r;
+}
+
+// Presets
+const pr = $('presets');
+for (const name in PRESETS) {
+  const b = document.createElement('button'); b.textContent = name;
+  b.onclick = () => {
+    const keep = { quality: S.quality, haptics: S.haptics, shake: S.shake, colorMode: S.colorMode, color: S.color };
+    S = Object.assign({}, DEF, keep, PRESETS[name]); syncAll(); persist(); refreshChips(); updateTopo(); toast(name); buzz(10);
+  };
+  pr.appendChild(b);
+}
+
+// Brush
+let sec = section('Brush & colour', true);
+seg(sec, 'colorMode', 'Colour', [['rainbow', 'Rainbow'], ['finger', 'Per finger'], ['single', 'One colour']]);
+const swRow = document.createElement('div'); swRow.className = 'swatches'; sec.appendChild(swRow);
+PALETTE.forEach(c => { const d = document.createElement('div'); d.style.background = c; d.dataset.c = c;
+  d.onclick = () => { S.color = c; S.colorMode = 'single'; syncAll(); changed('color'); }; swRow.appendChild(d); });
+binders.__sw = () => [...swRow.children].forEach(d => d.classList.toggle('sel', S.colorMode === 'single' && d.dataset.c === S.color));
+colorIn(sec, 'color', 'Custom colour');
+seg(sec, 'brushMode', 'Brush', [[0, 'Wake + Dye'], [1, 'Dye only'], [2, 'Wake only']]);
+slider(sec, 'radius', 'Brush size', 0.0002, 0.02, 0.0001, 4);
+slider(sec, 'force', 'Push strength', 1, 200, 1, 0);
+slider(sec, 'exposure', 'Dye brightness', 0.1, 5, 0.1, 1);
+toggle(sec, 'usePressure', 'Stylus pressure controls size', 'Works with pressure-sensitive pens (S Pen etc.). Fingers use the Max value.');
+const pSub = document.createElement('div'); pSub.className = 'sub'; sec.appendChild(pSub);
+slider(pSub, 'pMin', 'Min size', 0, 2, 0.01, 2);
+slider(pSub, 'pMax', 'Max size', 0.1, 5, 0.01, 2);
+
+// Fluid
+sec = section('Fluid');
+slider(sec, 'dt', 'Speed', 0, 0.1, 0.001, 3);
+slider(sec, 'vort', 'Swirl (vorticity)', 0, 50, 0.5, 1);
+slider(sec, 'velDiss', 'Momentum keep', 0.9, 1, 0.0005, 4, 'Higher = waves keep moving longer.');
+slider(sec, 'denDiss', 'Wake fade', 0.8, 1, 0.0005, 4, 'Higher = dye lingers longer.');
+seg(sec, 'iters', 'Physics fidelity', [[10, 'Fast'], [25, 'Balanced'], [60, 'Strict']]);
+
+// Motion
+sec = section('Motion & feel');
+toggle(sec, 'tilt', 'Tilt to pour', 'Dye is heavier than water: tilt the phone and it sinks downhill. Lay it flat to stop.');
+slider(sec, 'tiltStrength', 'Tilt strength', 0, 100, 1, 0);
+toggle(sec, 'shake', 'Shake to clear');
+toggle(sec, 'haptics', 'Haptic ticks while swirling');
+
+// Look
+sec = section('Look');
+toggle(sec, 'clean', 'Clean dye (black background)');
+slider(sec, 'sharp', 'Water shine', 10, 150, 1, 0);
+
+// Fountain
+sec = section('Fountain (emitter)');
+toggle(sec, 'emitter', 'Fountain on', 'Drag the green ring (source) and red cross (aim) to place it.');
+const emSub = document.createElement('div'); emSub.className = 'sub'; sec.appendChild(emSub);
+select(emSub, 'emType', 'Shape', [[0, 'Point'], [1, 'Ring'], [3, 'Disc'], [2, 'Bar']]);
+slider(emSub, 'emSize', 'Size', 0, 1, 0.01, 2);
+select(emSub, 'wave', 'Rhythm', [[0, 'Constant'], [1, 'Sine'], [2, 'Strobe'], [3, 'Bounce'], [4, 'Heartbeat'], [5, 'Custom equation']]);
+const waveEqRow = textIn(emSub, 'waveEq', 'Equation (t = time)');
+slider(emSub, 'freq', 'Rhythm speed', 0.5, 30, 0.5, 1);
+slider(emSub, 'emForce', 'Jet force', 10, 1000, 1, 0);
+colorIn(emSub, 'emColor', 'Jet colour');
+toggle(emSub, 'showHandles', 'Show handles');
+toggle(emSub, 'emAuto', 'Auto-move source');
+const emEq = document.createElement('div'); emEq.className = 'sub'; emSub.appendChild(emEq);
+textIn(emEq, 'emEqX', 'Source X(t)'); textIn(emEq, 'emEqY', 'Source Y(t)');
+toggle(emSub, 'tgAuto', 'Auto-move aim');
+const tgEq = document.createElement('div'); tgEq.className = 'sub'; emSub.appendChild(tgEq);
+textIn(tgEq, 'tgEqX', 'Aim X(t)'); textIn(tgEq, 'tgEqY', 'Aim Y(t)');
+
+// Obstacles
+sec = section('Obstacles');
+toggle(sec, 'obstacles', 'Obstacle walls');
+const obSub = document.createElement('div'); obSub.className = 'sub'; sec.appendChild(obSub);
+seg(obSub, 'topoMode', 'Pattern', [['voronoi', 'Cells'], ['delaunay', 'Triangles']]);
+slider(obSub, 'topoDensity', 'Density', 4, 16, 1, 0);
+slider(obSub, 'topoJitter', 'Randomness %', 0, 100, 1, 0);
+const reroll = document.createElement('button'); reroll.textContent = 'New random pattern';
+reroll.style.cssText = 'background:#1a2331;border:1px solid var(--line);color:var(--text);border-radius:10px;padding:10px;font-size:13px';
+reroll.onclick = () => { topoJitter = {}; updateTopo(); buzz(10); }; obSub.appendChild(reroll);
+
+// Quality
+sec = section('Quality');
+seg(sec, 'quality', 'Grid resolution', [[128, 'Low'], [192, 'Medium'], [256, 'High'], [384, 'Ultra']]);
+const qn = document.createElement('div'); qn.className = 'note'; qn.textContent = 'Lower it if the motion stutters or the phone gets warm. Changing it clears the screen.'; sec.appendChild(qn);
+
+const about = document.createElement('div'); about.className = 'note'; about.style.marginTop = '18px';
+about.textContent = 'Navier–Stokes fluid on the GPU (WebGL2). Obstacles use d3-delaunay (ISC licence).'; body.appendChild(about);
+
+function visibility() {
+  pSub.classList.toggle('hidden', !S.usePressure);
+  emSub.classList.toggle('hidden', !S.emitter);
+  waveEqRow.classList.toggle('hidden', +S.wave !== 5);
+  emEq.classList.toggle('hidden', !S.emAuto);
+  tgEq.classList.toggle('hidden', !S.tgAuto);
+  obSub.classList.toggle('hidden', !S.obstacles);
+}
+function syncAll() { for (const k in binders) binders[k](); visibility(); }
+function changed(key) {
+  persist(); syncAll(); refreshChips();
+  if (key === 'quality') { initGrids(); }
+  if (key === 'obstacles' || key.startsWith('topo')) updateTopo();
+}
+$('btnReset').onclick = () => { S = Object.assign({}, DEF); syncAll(); persist(); refreshChips(); initGrids(); toast('Settings reset'); };
+
+/* ---------------- Save picture ---------------- */
+function savePicture() {
+  hideMarkers = true; render(); const url = canvas.toDataURL('image/png'); hideMarkers = false;
+  const d = new Date(), pad = n => String(n).padStart(2, '0');
+  const name = `WaterWakes_${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}_${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}.png`;
+  const b64 = url.slice(url.indexOf(',') + 1);
+  const nat = window.WakesNative;
+  if (nat && nat.available()) {
+    nat.begin(name, 'image/png');
+    const CH = 512 * 1024; let ok = true;
+    for (let i = 0; i < b64.length && ok; i += CH) ok = nat.append(b64.slice(i, i + CH));
+    const where = ok ? nat.finish() : '';
+    if (!where) toast('Could not save the picture');
+    buzz(15);
+  } else {
+    const a = document.createElement('a'); a.href = url; a.download = name; a.click(); toast('Picture saved');
+  }
+}
+
+/* ---------------- Start ---------------- */
+document.addEventListener('visibilitychange', () => { if (!document.hidden) poke(); });
+let resizeT = 0;
+window.addEventListener('resize', () => { clearTimeout(resizeT); resizeT = setTimeout(() => {
+  const short = Math.min(innerWidth, innerHeight), long = Math.max(innerWidth, innerHeight);
+  const nowPortrait = innerWidth <= innerHeight, wasPortrait = W <= H;
+  if (nowPortrait !== wasPortrait || Math.abs((long / short) - (Math.max(W, H) / Math.min(W, H))) > 0.05) initGrids(); else resizeCanvas();
+}, 150); });
+
+syncAll(); refreshChips();
+initGrids();
+poke();
+setTimeout(() => $('hint').style.opacity = 0, 4500);
+// Window for automated tests only.
+window.__ww = { S, step, render, splat: (x, y, dx, dy) => splat(x, y, dx, dy, [0.2, 0.9, 0.8], 1), grav, get W() { return W; }, get H() { return H; }, FMT };
+requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>

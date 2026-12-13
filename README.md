@@ -1,0 +1,23 @@
+# Water Wakes
+
+A fluid-simulation fidget app for Android. Swipe with one or more fingers to push the water and drop dye;
+the GPU solves the Navier–Stokes equations in real time (WebGL2).
+
+- Multi-touch: every finger makes its own wake, in rainbow, per-finger or single colours
+- Tilt to pour: dye is heavier than the water and sinks toward the ground as you tilt the phone
+- Shake to clear, haptic ticks while swirling
+- Brush modes: wake + dye, dye only (ink pen), wake only (invisible push); stylus pressure sets the size
+- Presets: Water wakes, Ink, Smoke, Calm pond, Chaos, Lava lamp
+- Fountain: an emitter with shapes (point, ring, disc, bar), rhythms (sine, strobe, heartbeat, custom equation)
+  and auto-moving source and aim
+- Obstacles: Voronoi cells or Delaunay triangles that the fluid flows around
+- Save a picture to Pictures › Water Wakes
+- Settings are remembered
+
+## Build
+
+Every push to `main` makes GitHub Actions build the APK and publish it under **Releases** (Fluid-Fidget.apk).
+
+## Credits
+
+Obstacle patterns use [d3-delaunay](https://github.com/d3/d3-delaunay) (ISC), see `app/src/main/assets/d3-delaunay-LICENSE.txt`.

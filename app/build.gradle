@@ -1,0 +1,42 @@
+plugins {
+    id 'com.android.application'
+}
+
+android {
+    namespace 'com.waterwakes.app'
+    compileSdk 35
+
+    defaultConfig {
+        applicationId 'com.waterwakes.app'
+        minSdk 26
+        targetSdk 34
+        versionCode 1
+        versionName '1.0'
+    }
+
+    // A fixed key so each new build installs over the previous one.
+    signingConfigs {
+        release {
+            storeFile file('waterwakes.keystore')
+            storePassword 'waterwakes'
+            keyAlias 'waterwakes'
+            keyPassword 'waterwakes'
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            signingConfig signingConfigs.release
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+
+dependencies {
+    implementation 'androidx.webkit:webkit:1.12.1'
+}
