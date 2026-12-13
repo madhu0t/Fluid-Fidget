@@ -138,8 +138,10 @@ void main() { v_uv = a_position * 0.5 + 0.5; gl_Position = vec4(a_position, 0.0,
 <script id="sharedWallLogic" type="text/plain">
 uniform sampler2D u_topo;
 uniform int u_useTopo;
+float isObstacle(vec2 coord) { return (u_useTopo == 1 && texture(u_topo, coord).r > 0.5) ? 1.0 : 0.0; }
 float isWall(vec2 coord) {
-    if (coord.x <= 0.001 || coord.x >= 0.999 || coord.y <= 0.001 || coord.y >= 0.999) return 1.0;
+    vec2 e = 1.0 / u_res;
+    if (coord.x < e.x || coord.x > 1.0 - e.x || coord.y < e.y || coord.y > 1.0 - e.y) return 1.0;
     if (u_useTopo == 1 && texture(u_topo, coord).r > 0.5) return 1.0;
     return 0.0;
 }
@@ -149,11 +151,16 @@ float isWall(vec2 coord) {
 precision highp float; precision highp sampler2D;
 in vec2 v_uv; out vec4 outColor;
 uniform sampler2D u_velocity; uniform sampler2D u_source;
-uniform vec2 u_res; uniform float u_dt; uniform float u_dissipation;
+uniform vec2 u_res; uniform float u_dt; uniform float u_dissipation; uniform int u_isDye;
 //WALL
 void main() {
     float wall = isWall(v_uv);
-    if (wall > 0.95) { outColor = vec4(0.0); return; }
+    if (wall > 0.95) {
+        // Edge cells copy the dye just inside them, so the border follows the picture.
+        vec2 e = 1.5 / u_res;
+        outColor = (u_isDye == 1 && isObstacle(v_uv) < 0.5) ? texture(u_source, clamp(v_uv, e, 1.0 - e)) * u_dissipation : vec4(0.0);
+        return;
+    }
     vec2 texel = 1.0 / u_res;
     vec2 coord = v_uv - u_dt * texture(u_velocity, v_uv).xy * texel;
     if (isWall(coord) > 0.5) coord = v_uv;
@@ -229,10 +236,12 @@ void main() {
     float L = texture(u_curl, v_uv - vec2(t.x, 0.0)).x, R = texture(u_curl, v_uv + vec2(t.x, 0.0)).x;
     float B = texture(u_curl, v_uv - vec2(0.0, t.y)).x, T = texture(u_curl, v_uv + vec2(0.0, t.y)).x;
     float C = texture(u_curl, v_uv).x;
+    C = C / (1.0 + abs(C) / 40.0);
     vec2 force = 0.5 * vec2(abs(T) - abs(B), abs(R) - abs(L));
     force /= length(force) + 0.0001;
     force *= u_vorticity * C;
     force.y *= -1.0;
+    force *= 1.0 / (1.0 + length(vel) / 150.0);
     outColor = vec4(vel + force * u_dt, 0.0, 1.0);
 }
 </script>
@@ -303,6 +312,7 @@ void main() {
     vec2 vel = texture(u_velocity, v_uv).xy - 0.5 * vec2(pR - pL, pT - pB);
     vel *= clamp(1.0 - wall, 0.0, 1.0);
     float speed = length(vel);
+    vel *= 1.0 - 0.04 * smoothstep(220.0, 500.0, speed);
     if (speed > 500.0) vel = vel / speed * 500.0;
     outColor = vec4(vel, 0.0, 1.0);
 }
@@ -319,7 +329,7 @@ float hAt(vec2 uv) { vec3 c = texture(u_density, uv).rgb; return max(c.r, max(c.
 void main() {
     vec2 texel = 1.0 / u_res;
     vec3 c = texture(u_density, v_uv).rgb;
-    float wallPresence = isWall(v_uv);
+    float wallPresence = isObstacle(v_uv);
     vec3 finalColor;
     if (u_cleanMode == 1) {
         finalColor = c * u_dyeExposure;
@@ -373,7 +383,7 @@ const DEF = {
   emitter: false, emType: 0, emSize: 0.1, wave: 1, freq: 5, waveEq: 'Math.sin(t*5)*Math.cos(t*2)', emForce: 400, emColor: '#10b981',
   emAuto: false, emEqX: '0.5 + Math.sin(t*0.5)*0.3', emEqY: '0.5 + Math.cos(t*0.5)*0.3',
   tgAuto: false, tgEqX: '0.5 + Math.sin(t*0.3)*0.2', tgEqY: '0.5 + Math.cos(t*0.4)*0.2', showHandles: true,
-  photoKeep: true,
+  photoKeep: true, photoTilt: false,
   obstacles: false, topoMode: 'voronoi', topoDensity: 8, topoJitter: 60
 };
 const PRESETS = {
@@ -702,12 +712,12 @@ function step() {
   runEmitter(dt);
   const wall = { u_topo: ['i', 3], u_useTopo: ['i', S.obstacles ? 1 : 0], u_res: ['2f', W, H] };
 
-  run('fAdvect', Object.assign({ u_velocity: ['i', 0], u_source: ['i', 0], u_dt: ['f', dt], u_dissipation: ['f', S.velDiss] }, wall),
+  run('fAdvect', Object.assign({ u_velocity: ['i', 0], u_source: ['i', 0], u_isDye: ['i', 0], u_dt: ['f', dt], u_dissipation: ['f', S.velDiss] }, wall),
     [velocity.read.tex, velocity.read.tex, velocity.read.tex, texTopo], velocity.write); velocity.swap();
-  run('fAdvect', Object.assign({ u_velocity: ['i', 0], u_source: ['i', 1], u_dt: ['f', dt], u_dissipation: ['f', fadeFrames > 0 ? 0.82 : (photoActive && S.photoKeep ? 1.0 : S.denDiss)] }, wall),
+  run('fAdvect', Object.assign({ u_velocity: ['i', 0], u_source: ['i', 1], u_isDye: ['i', 1], u_dt: ['f', dt], u_dissipation: ['f', fadeFrames > 0 ? 0.82 : (photoActive && S.photoKeep ? 1.0 : S.denDiss)] }, wall),
     [velocity.read.tex, density.read.tex, density.read.tex, texTopo], density.write); density.swap();
 
-  if (S.tilt && (Math.abs(grav.x) + Math.abs(grav.y)) > 0.02) {
+  if (S.tilt && (!photoActive || S.photoTilt) && (Math.abs(grav.x) + Math.abs(grav.y)) > 0.02) {
     const k = S.tiltStrength * 0.4;
     run('fBuoyancy', { u_velocity: ['i', 0], u_density: ['i', 1], u_g: ['2f', grav.x * k, grav.y * k], u_dt: ['f', dt] },
       [velocity.read.tex, density.read.tex], velocity.write); velocity.swap();
@@ -958,6 +968,7 @@ toggle(sec, 'haptics', 'Haptic ticks while swirling');
 sec = section('Look');
 toggle(sec, 'clean', 'Clean dye (black background)');
 slider(sec, 'sharp', 'Water shine', 10, 150, 1, 0);
+toggle(sec, 'photoTilt', 'Tilt moves the photo', 'Off: tilting leaves a photo still. On: brighter parts slide downhill.');
 toggle(sec, 'photoKeep', 'Photo never fades', 'When a photo is the dye, it stays until you clear it. Turn off to let it fade like normal dye.');
 
 // Fountain
