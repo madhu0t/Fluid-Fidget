@@ -11,6 +11,7 @@ the GPU solves the Navier–Stokes equations in real time (WebGL2).
 - Fountain: an emitter with shapes (point, ring, disc, bar), rhythms (sine, strobe, heartbeat, custom equation)
   and auto-moving source and aim
 - Obstacles: Voronoi cells or Delaunay triangles that the fluid flows around
+- Photo as dye: take a photo or pick one from the gallery and smudge it with your fingers
 - Save a picture to Pictures › Water Wakes
 - Settings are remembered
 

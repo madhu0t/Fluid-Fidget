@@ -3,6 +3,9 @@ package com.waterwakes.app;
 import android.app.Activity;
 import android.content.ContentResolver;
 import android.content.ContentValues;
+import android.content.Intent;
+import android.graphics.Bitmap;
+import java.io.ByteArrayOutputStream;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -14,6 +17,8 @@ import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.view.WindowManager;
 import android.webkit.JavascriptInterface;
+import android.webkit.ValueCallback;
+import android.webkit.WebChromeClient;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
@@ -31,7 +36,11 @@ import java.io.OutputStream;
 
 public class MainActivity extends Activity {
     private static final String START_URL = "https://appassets.androidplatform.net/assets/index.html";
+    private static final int PICK_PHOTO = 1001;
+    private static final int TAKE_PHOTO = 1002;
     private WebView web;
+    private ValueCallback<Uri[]> fileCallback;
+    private Uri cameraUri;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -51,7 +60,7 @@ public class MainActivity extends Activity {
         s.setJavaScriptEnabled(true);
         s.setDomStorageEnabled(true);
         s.setAllowFileAccess(false);
-        s.setAllowContentAccess(false);
+        s.setAllowContentAccess(true);
         web.setOverScrollMode(View.OVER_SCROLL_NEVER);
         web.setVerticalScrollBarEnabled(false);
         web.setHorizontalScrollBarEnabled(false);
@@ -60,6 +69,29 @@ public class MainActivity extends Activity {
             @Override
             public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
                 return loader.shouldInterceptRequest(request.getUrl());
+            }
+        });
+
+        // Photo picker: "Take a photo" opens the camera, "Choose from gallery" opens the picture picker.
+        web.setWebChromeClient(new WebChromeClient() {
+            @Override
+            public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> callback, FileChooserParams params) {
+                if (fileCallback != null) fileCallback.onReceiveValue(null);
+                fileCallback = callback;
+                try {
+                    if (params.isCaptureEnabled()) openCamera();
+                    else {
+                        Intent i = new Intent(Intent.ACTION_GET_CONTENT);
+                        i.addCategory(Intent.CATEGORY_OPENABLE);
+                        i.setType("image/*");
+                        startActivityForResult(Intent.createChooser(i, "Choose a picture"), PICK_PHOTO);
+                    }
+                } catch (Exception e) {
+                    fileCallback = null;
+                    callback.onReceiveValue(null);
+                    Toast.makeText(MainActivity.this, "Couldn't open the camera or gallery", Toast.LENGTH_SHORT).show();
+                }
+                return true;
             }
         });
 
@@ -155,6 +187,52 @@ public class MainActivity extends Activity {
             int n;
             while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
         }
+    }
+
+    /** On Android 10+ the camera writes the full photo into Pictures/Water Wakes; older phones get the camera's preview image. */
+    private void openCamera() {
+        Intent i = new Intent(MediaStore.ACTION_IMAGE_CAPTURE);
+        cameraUri = null;
+        if (Build.VERSION.SDK_INT >= 29) {
+            ContentValues v = new ContentValues();
+            v.put(MediaStore.Images.Media.DISPLAY_NAME, "WaterWakes_photo_" + System.currentTimeMillis() + ".jpg");
+            v.put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg");
+            v.put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/Water Wakes");
+            cameraUri = getContentResolver().insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, v);
+            if (cameraUri != null) {
+                i.putExtra(MediaStore.EXTRA_OUTPUT, cameraUri);
+                i.addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION | Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            }
+        }
+        startActivityForResult(i, TAKE_PHOTO);
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        if ((requestCode != PICK_PHOTO && requestCode != TAKE_PHOTO) || fileCallback == null) {
+            super.onActivityResult(requestCode, resultCode, data);
+            return;
+        }
+        Uri[] result = null;
+        if (requestCode == PICK_PHOTO) {
+            if (resultCode == RESULT_OK && data != null && data.getData() != null) result = new Uri[]{data.getData()};
+        } else if (resultCode == RESULT_OK && cameraUri != null) {
+            result = new Uri[]{cameraUri};
+        } else {
+            if (cameraUri != null) { try { getContentResolver().delete(cameraUri, null, null); } catch (Exception ignored) {} }
+            if (resultCode == RESULT_OK && data != null && data.getExtras() != null) {
+                Object bmp = data.getExtras().get("data");
+                if (bmp instanceof Bitmap) {
+                    ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+                    ((Bitmap) bmp).compress(Bitmap.CompressFormat.JPEG, 92, bytes);
+                    String b64 = Base64.encodeToString(bytes.toByteArray(), Base64.NO_WRAP);
+                    web.evaluateJavascript("window.__loadPhotoData('data:image/jpeg;base64," + b64 + "')", null);
+                }
+            }
+        }
+        cameraUri = null;
+        fileCallback.onReceiveValue(result);
+        fileCallback = null;
     }
 
     @Override

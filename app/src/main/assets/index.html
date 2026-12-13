@@ -82,6 +82,11 @@
   .sub { padding-left:12px; border-left:2px solid var(--line); display:flex; flex-direction:column; gap:12px; }
   .hidden { display:none !important; }
 
+  #photoMenu { position:fixed; right:70px; z-index:25; display:none; flex-direction:column; gap:6px;
+    background:rgba(17,23,34,.96); border:1px solid var(--line); border-radius:14px; padding:6px; box-shadow:0 8px 30px rgba(0,0,0,.5); }
+  #photoMenu.open { display:flex; }
+  #photoMenu button { background:none; border:none; color:var(--text); text-align:left; padding:12px 14px; font-size:14px; border-radius:10px; white-space:nowrap; }
+  #photoMenu button:active { background:#1f3a4a; }
   #fatal { position:fixed; inset:0; display:none; align-items:center; justify-content:center; text-align:center; padding:32px; z-index:50; background:var(--bg); color:#fca5a5; line-height:1.5; }
 </style>
 </head>
@@ -97,12 +102,21 @@
 </div>
 
 <div class="fab-col" id="fabs">
-  <button class="fab" id="btnSnap" title="Save picture"><svg viewBox="0 0 24 24"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/></svg></button>
+  <button class="fab" id="btnPhoto" title="Use a photo"><svg viewBox="0 0 24 24"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/></svg></button>
+  <button class="fab" id="btnSnap" title="Save picture"><svg viewBox="0 0 24 24"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></svg></button>
   <button class="fab" id="btnPause" title="Pause"><svg viewBox="0 0 24 24" id="pauseIcon"><path d="M9 5v14M15 5v14"/></svg></button>
   <button class="fab" id="btnClear" title="Clear"><svg viewBox="0 0 24 24"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg></button>
   <button class="fab" id="btnSettings" title="Settings"><svg viewBox="0 0 24 24"><path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M20 18h0"/><circle cx="16" cy="6" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="18" r="2"/></svg></button>
 </div>
 
+<div id="photoMenu">
+  <button id="pmCamera">Take a photo</button>
+  <button id="pmGallery">Choose from gallery</button>
+  <button id="pmRestore" class="hidden">Restore photo</button>
+  <button id="pmRemove" class="hidden">Remove photo</button>
+</div>
+<input type="file" id="camIn" accept="image/*" capture="environment" hidden>
+<input type="file" id="galIn" accept="image/*" hidden>
 <div id="scrim"></div>
 <div id="sheet">
   <div class="grab"></div>
@@ -239,6 +253,13 @@ void main() {
 }
 </script>
 
+<script id="fPhoto" type="x-shader/x-fragment">#version 300 es
+precision highp float; precision highp sampler2D;
+in vec2 v_uv; out vec4 outColor;
+uniform sampler2D u_img;
+void main() { outColor = vec4(texture(u_img, v_uv).rgb, 1.0); }
+</script>
+
 <script id="fClear" type="x-shader/x-fragment">#version 300 es
 precision highp float; precision highp sampler2D;
 in vec2 v_uv; out vec4 outColor;
@@ -352,6 +373,7 @@ const DEF = {
   emitter: false, emType: 0, emSize: 0.1, wave: 1, freq: 5, waveEq: 'Math.sin(t*5)*Math.cos(t*2)', emForce: 400, emColor: '#10b981',
   emAuto: false, emEqX: '0.5 + Math.sin(t*0.5)*0.3', emEqY: '0.5 + Math.cos(t*0.5)*0.3',
   tgAuto: false, tgEqX: '0.5 + Math.sin(t*0.3)*0.2', tgEqY: '0.5 + Math.cos(t*0.4)*0.2', showHandles: true,
+  photoKeep: true,
   obstacles: false, topoMode: 'voronoi', topoDensity: 8, topoJitter: 60
 };
 const PRESETS = {
@@ -377,7 +399,7 @@ function compile(type, id) {
 }
 const vs = compile(gl.VERTEX_SHADER, 'vShader');
 const progs = {};
-for (const k of ['fAdvect','fSplat','fEmitter','fBuoyancy','fCurl','fVorticity','fDivergence','fClear','fJacobi','fGradient','fRender']) {
+for (const k of ['fAdvect','fSplat','fEmitter','fBuoyancy','fCurl','fVorticity','fDivergence','fClear','fJacobi','fGradient','fRender','fPhoto']) {
   const p = gl.createProgram(); gl.attachShader(p, vs); gl.attachShader(p, compile(gl.FRAGMENT_SHADER, k));
   gl.bindAttribLocation(p, 0, 'a_position'); gl.linkProgram(p);
   if (!gl.getProgramParameter(p, gl.LINK_STATUS)) console.error(k, gl.getProgramInfoLog(p));
@@ -462,6 +484,7 @@ function initGrids() {
   if (w <= h) { W = short; H = Math.round(short * h / w); } else { H = short; W = Math.round(short * w / h); }
   const m = Math.min(W, H); scaleX = W / m; scaleY = H / m;
   allocate(); topoJitter = {}; updateTopo();
+  if (photoActive && photoImg) applyPhoto();
 }
 
 /* ---------------- Obstacles (Voronoi / Delaunay walls) ---------------- */
@@ -666,8 +689,9 @@ function runEmitter(dt) {
 
 /* ---------------- Simulation step ---------------- */
 let fadeFrames = 0;
-function fadeOut() { fadeFrames = 24; }
+function fadeOut() { fadeFrames = 24; setPhotoActive(false); }
 function clearAll() {
+  setPhotoActive(false);
   for (const fb of [velocity.read, velocity.write, density.read, density.write, pressure.read, pressure.write]) {
     gl.bindFramebuffer(gl.FRAMEBUFFER, fb.fbo); gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT);
   }
@@ -680,7 +704,7 @@ function step() {
 
   run('fAdvect', Object.assign({ u_velocity: ['i', 0], u_source: ['i', 0], u_dt: ['f', dt], u_dissipation: ['f', S.velDiss] }, wall),
     [velocity.read.tex, velocity.read.tex, velocity.read.tex, texTopo], velocity.write); velocity.swap();
-  run('fAdvect', Object.assign({ u_velocity: ['i', 0], u_source: ['i', 1], u_dt: ['f', dt], u_dissipation: ['f', fadeFrames > 0 ? 0.82 : S.denDiss] }, wall),
+  run('fAdvect', Object.assign({ u_velocity: ['i', 0], u_source: ['i', 1], u_dt: ['f', dt], u_dissipation: ['f', fadeFrames > 0 ? 0.82 : (photoActive && S.photoKeep ? 1.0 : S.denDiss)] }, wall),
     [velocity.read.tex, density.read.tex, density.read.tex, texTopo], density.write); density.swap();
 
   if (S.tilt && (Math.abs(grav.x) + Math.abs(grav.y)) > 0.02) {
@@ -723,13 +747,73 @@ function frame() {
   requestAnimationFrame(frame);
 }
 
+/* ---------------- Photo as dye ---------------- */
+let photoImg = null, photoActive = false, photoTex = null;
+function setPhotoActive(on) {
+  photoActive = on;
+  const r = document.getElementById('pmRestore'), x = document.getElementById('pmRemove');
+  if (r) { r.classList.toggle('hidden', !photoImg); x.classList.toggle('hidden', !on); }
+}
+// Draw the photo to fill the screen (cropping the overflow), then copy it into the dye.
+function applyPhoto() {
+  const c = document.createElement('canvas'); c.width = W; c.height = H;
+  const ctx = c.getContext('2d');
+  const iw = photoImg.naturalWidth || photoImg.width, ih = photoImg.naturalHeight || photoImg.height;
+  const sc = Math.max(W / iw, H / ih), dw = iw * sc, dh = ih * sc;
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(photoImg, (W - dw) / 2, (H - dh) / 2, dw, dh);
+  if (photoTex) gl.deleteTexture(photoTex);
+  photoTex = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, photoTex);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, c);
+  gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+  for (const fb of [velocity.read, velocity.write, pressure.read, pressure.write]) {
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fb.fbo); gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT);
+  }
+  run('fPhoto', { u_img: ['i', 0] }, [photoTex], density.write); density.swap();
+  fadeFrames = 0; setPhotoActive(true);
+}
+function usePhoto(img) {
+  photoImg = img;
+  applyPhoto();
+  // Smudging looks best with the photo shown as-is and a brush that only pushes.
+  S.clean = true; S.brushMode = 2; syncAll(); persist(); refreshChips();
+  toast('Photo loaded · brush set to Wake only');
+  buzz(15);
+}
+function loadPhotoSrc(src, revoke) {
+  const img = new Image();
+  img.onload = () => { usePhoto(img); if (revoke) URL.revokeObjectURL(src); };
+  img.onerror = () => toast("Couldn't open that picture");
+  img.src = src;
+}
+window.__loadPhotoData = dataUrl => loadPhotoSrc(dataUrl, false); // used by the app on older Android camera flow
+function onPick(e) { const f = e.target.files && e.target.files[0]; e.target.value = ''; if (f) loadPhotoSrc(URL.createObjectURL(f), true); }
+document.getElementById('camIn').addEventListener('change', onPick);
+document.getElementById('galIn').addEventListener('change', onPick);
+
+let photoMenuOpen = false;
+function openPhotoMenu(o) {
+  photoMenuOpen = o; const m = document.getElementById('photoMenu');
+  if (o) { const r = document.getElementById('btnPhoto').getBoundingClientRect(); m.style.bottom = (innerHeight - r.bottom) + 'px'; }
+  m.classList.toggle('open', o);
+}
+document.getElementById('btnPhoto').onclick = e => { e.stopPropagation(); openPhotoMenu(!photoMenuOpen); poke(); };
+document.getElementById('pmCamera').onclick = () => { openPhotoMenu(false); document.getElementById('camIn').click(); };
+document.getElementById('pmGallery').onclick = () => { openPhotoMenu(false); document.getElementById('galIn').click(); };
+document.getElementById('pmRestore').onclick = () => { openPhotoMenu(false); if (photoImg) { applyPhoto(); toast('Photo restored'); } };
+document.getElementById('pmRemove').onclick = () => { openPhotoMenu(false); clearAll(); toast('Photo removed'); };
+canvas.addEventListener('pointerdown', () => { if (photoMenuOpen) openPhotoMenu(false); }, true);
+
 /* ---------------- UI chrome ---------------- */
 const $ = id => document.getElementById(id);
 let idleTimer = 0;
 function poke() {
   $('fabs').classList.remove('idle'); $('modeChip').classList.remove('idle');
   clearTimeout(idleTimer);
-  idleTimer = setTimeout(() => { if (!sheetOpen) { $('fabs').classList.add('idle'); $('modeChip').classList.add('idle'); } }, 3500);
+  idleTimer = setTimeout(() => { if (!sheetOpen && !photoMenuOpen) { $('fabs').classList.add('idle'); $('modeChip').classList.add('idle'); } }, 3500);
 }
 let toastTimer = 0;
 function toast(msg) { const t = $('toast'); t.textContent = msg; t.style.opacity = 1; clearTimeout(toastTimer); toastTimer = setTimeout(() => t.style.opacity = 0, 1800); }
@@ -767,7 +851,7 @@ $('scrim').addEventListener('touchstart', () => openSheet(false), { passive: tru
   head.forEach(h => { h.addEventListener('touchstart', e => y0 = e.touches[0].clientY, { passive: true });
     h.addEventListener('touchend', e => { if (y0 !== null && e.changedTouches[0].clientY - y0 > 40) openSheet(false); y0 = null; }); }); })();
 // Android back button: close the settings sheet first (called from MainActivity).
-window.__back = () => { if (sheetOpen) { openSheet(false); return true; } return false; };
+window.__back = () => { if (photoMenuOpen) { openPhotoMenu(false); return true; } if (sheetOpen) { openSheet(false); return true; } return false; };
 
 /* ---------------- Settings sheet builder ---------------- */
 const body = $('sheetBody');
@@ -874,6 +958,7 @@ toggle(sec, 'haptics', 'Haptic ticks while swirling');
 sec = section('Look');
 toggle(sec, 'clean', 'Clean dye (black background)');
 slider(sec, 'sharp', 'Water shine', 10, 150, 1, 0);
+toggle(sec, 'photoKeep', 'Photo never fades', 'When a photo is the dye, it stays until you clear it. Turn off to let it fade like normal dye.');
 
 // Fountain
 sec = section('Fountain (emitter)');
