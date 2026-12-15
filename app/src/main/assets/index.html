@@ -82,6 +82,7 @@
   .sub { padding-left:12px; border-left:2px solid var(--line); display:flex; flex-direction:column; gap:12px; }
   .hidden { display:none !important; }
 
+  body.focus .fab-col, body.focus #modeChip, body.focus #hint, body.focus #photoMenu { opacity:0 !important; pointer-events:none !important; transition:opacity .5s; }
   #photoMenu { position:fixed; right:70px; z-index:25; display:none; flex-direction:column; gap:6px;
     background:rgba(17,23,34,.96); border:1px solid var(--line); border-radius:14px; padding:6px; box-shadow:0 8px 30px rgba(0,0,0,.5); }
   #photoMenu.open { display:flex; }
@@ -102,6 +103,7 @@
 </div>
 
 <div class="fab-col" id="fabs">
+  <button class="fab" id="btnFocus" title="Hide controls"><svg viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg></button>
   <button class="fab" id="btnPhoto" title="Use a photo"><svg viewBox="0 0 24 24"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/></svg></button>
   <button class="fab" id="btnSnap" title="Save picture"><svg viewBox="0 0 24 24"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></svg></button>
   <button class="fab" id="btnPause" title="Pause"><svg viewBox="0 0 24 24" id="pauseIcon"><path d="M9 5v14M15 5v14"/></svg></button>
@@ -558,11 +560,15 @@ canvas.addEventListener('pointerdown', e => {
   e.preventDefault(); poke();
   try { canvas.setPointerCapture(e.pointerId); } catch (_) {}
   const g = toGrid(e);
-  if (S.emitter && S.showHandles && pointers.size === 0) {
+  if (S.emitter && S.showHandles && !focusMode && pointers.size === 0) {
     const u = g.x / W, v = g.y / H;
     const dE = Math.hypot((u - emUV.x) * scaleX, (v - emUV.y) * scaleY);
     const dT = Math.hypot((u - tgUV.x) * scaleX, (v - tgUV.y) * scaleY);
     if (Math.min(dE, dT) < 0.07) { activeDrag = { id: e.pointerId, node: dE <= dT ? 'em' : 'tg' }; buzz(12); return; }
+  }
+  if (focusMode && pointers.size === 1) {
+    const now = performance.now();
+    if (now - lastTwoFinger < 450) { setFocus(false); lastTwoFinger = 0; } else lastTwoFinger = now;
   }
   const ptr = { x: g.x, y: g.y, px: g.x, py: g.y, path: [], pmod: pressureMod(e), travel: 0,
     fcolor: FINGER_COLORS[fingerSeq % FINGER_COLORS.length], hueOff: (fingerSeq * 0.17) % 1, fresh: true };
@@ -745,7 +751,7 @@ function render() {
   run('fRender', {
     u_density: ['i', 0], u_topo: ['i', 3], u_useTopo: ['i', S.obstacles ? 1 : 0], u_res: ['2f', W, H], u_scale: ['2f', scaleX, scaleY],
     u_edgeSharpness: ['f', S.sharp], u_cleanMode: ['i', S.clean ? 1 : 0], u_dyeExposure: ['f', S.exposure],
-    u_showMarkers: ['i', (S.emitter && S.showHandles && !hideMarkers) ? 1 : 0], u_emPos: ['2f', emUV.x, emUV.y], u_tgPos: ['2f', tgUV.x, tgUV.y]
+    u_showMarkers: ['i', (S.emitter && S.showHandles && !hideMarkers && !focusMode) ? 1 : 0], u_emPos: ['2f', emUV.x, emUV.y], u_tgPos: ['2f', tgUV.x, tgUV.y]
   }, [density.read.tex, density.read.tex, density.read.tex, texTopo], null);
 }
 
@@ -817,6 +823,17 @@ document.getElementById('pmRestore').onclick = () => { openPhotoMenu(false); if 
 document.getElementById('pmRemove').onclick = () => { openPhotoMenu(false); clearAll(); toast('Photo removed'); };
 canvas.addEventListener('pointerdown', () => { if (photoMenuOpen) openPhotoMenu(false); }, true);
 
+/* ---------------- Focus mode (hide all controls) ---------------- */
+var focusMode = false, lastTwoFinger = 0;
+function setFocus(on) {
+  focusMode = on;
+  if (on) { openSheet(false); openPhotoMenu(false); }
+  document.body.classList.toggle('focus', on);
+  toast(on ? 'Controls hidden · two-finger double-tap or Back to show' : 'Controls shown');
+  buzz(12);
+}
+document.getElementById('btnFocus').onclick = () => setFocus(true);
+
 /* ---------------- UI chrome ---------------- */
 const $ = id => document.getElementById(id);
 let idleTimer = 0;
@@ -861,7 +878,7 @@ $('scrim').addEventListener('touchstart', () => openSheet(false), { passive: tru
   head.forEach(h => { h.addEventListener('touchstart', e => y0 = e.touches[0].clientY, { passive: true });
     h.addEventListener('touchend', e => { if (y0 !== null && e.changedTouches[0].clientY - y0 > 40) openSheet(false); y0 = null; }); }); })();
 // Android back button: close the settings sheet first (called from MainActivity).
-window.__back = () => { if (photoMenuOpen) { openPhotoMenu(false); return true; } if (sheetOpen) { openSheet(false); return true; } return false; };
+window.__back = () => { if (focusMode) { setFocus(false); return true; } if (photoMenuOpen) { openPhotoMenu(false); return true; } if (sheetOpen) { openSheet(false); return true; } return false; };
 
 /* ---------------- Settings sheet builder ---------------- */
 const body = $('sheetBody');
