@@ -154,19 +154,39 @@ precision highp float; precision highp sampler2D;
 in vec2 v_uv; out vec4 outColor;
 uniform sampler2D u_velocity; uniform sampler2D u_source;
 uniform vec2 u_res; uniform float u_dt; uniform float u_dissipation; uniform int u_isDye;
+uniform int u_fadeMode; uniform float u_fadeRate; uniform float u_seed;
 //WALL
+float hash(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233)) + u_seed) * 43758.5453); }
+// Dye fade with a chosen shape. Brightness h falls from 1 to 0 over about the same time for every shape;
+// the hue is kept, only the brightness drops.
+vec4 fadeDye(vec4 s) {
+    if (u_fadeMode == 0) return s * u_dissipation;               // classic (exponential)
+    float h = max(s.r, max(s.g, s.b));
+    if (h <= 0.0) return vec4(0.0, 0.0, 0.0, s.a);
+    float k = u_fadeRate, dh;
+    if (u_fadeMode == 1) dh = k;                                  // linear
+    else if (u_fadeMode == 2) dh = 2.0 * k * sqrt(h);             // parabolic: h = (1 - t)^2
+    else if (u_fadeMode == 3) dh = 2.0 * k * sqrt(max(1.0 - h, 0.02)); // ease-in: slow start, quick finish
+    else dh = 3.0 * k * pow(h, 0.6667);                           // ease-out: quick start, long soft tail
+    float nh = max(h - dh, 0.0);
+    vec3 rgb = s.rgb * (nh / h);
+    // Tiny dither so very slow fades still move on phones that store dye at half precision.
+    if (nh > 0.0) rgb = max(rgb + (hash(gl_FragCoord.xy) - 0.5) * 0.0007, 0.0);
+    return vec4(rgb, s.a);
+}
 void main() {
     float wall = isWall(v_uv);
     if (wall > 0.95) {
         // Edge cells copy the dye just inside them, so the border follows the picture.
         vec2 e = 1.5 / u_res;
-        outColor = (u_isDye == 1 && isObstacle(v_uv) < 0.5) ? texture(u_source, clamp(v_uv, e, 1.0 - e)) * u_dissipation : vec4(0.0);
+        outColor = (u_isDye == 1 && isObstacle(v_uv) < 0.5) ? fadeDye(texture(u_source, clamp(v_uv, e, 1.0 - e))) : vec4(0.0);
         return;
     }
     vec2 texel = 1.0 / u_res;
     vec2 coord = v_uv - u_dt * texture(u_velocity, v_uv).xy * texel;
     if (isWall(coord) > 0.5) coord = v_uv;
-    vec4 result = clamp(texture(u_source, coord) * u_dissipation, -5000.0, 5000.0);
+    vec4 src = texture(u_source, coord);
+    vec4 result = clamp(u_isDye == 1 ? fadeDye(src) : src * u_dissipation, -5000.0, 5000.0);
     outColor = result * clamp(1.0 - wall, 0.0, 1.0);
 }
 </script>
@@ -336,17 +356,33 @@ void main() {
     if (u_cleanMode == 1) {
         finalColor = c * u_dyeExposure;
     } else {
-        float h = max(c.r, max(c.g, c.b));
-        float hL = hAt(v_uv - vec2(texel.x, 0.0)), hR = hAt(v_uv + vec2(texel.x, 0.0));
-        float hD = hAt(v_uv - vec2(0.0, texel.y)), hU = hAt(v_uv + vec2(0.0, texel.y));
-        vec3 normal = normalize(vec3((hL - hR) * u_edgeSharpness, (hD - hU) * u_edgeSharpness, 1.0));
-        vec3 lightDir = normalize(vec3(0.5, 0.5, 1.0));
-        float diff = max(dot(normal, lightDir), 0.0);
-        vec3 halfDir = normalize(lightDir + vec3(0.0, 0.0, 1.0));
-        float spec = pow(max(dot(normal, halfDir), 0.0), 64.0) * smoothstep(0.0, 0.05, h);
-        vec3 waterColor = mix(vec3(0.02, 0.08, 0.15), vec3(0.1, 0.3, 0.5), h * 0.3);
-        finalColor = waterColor * (0.6 + 0.4 * diff) + spec * 1.5;
-        finalColor = mix(finalColor, c * u_dyeExposure, smoothstep(0.0, 0.4, h) * 0.8);
+        // Water look: the dye forms a gently curved liquid surface. Each pixel shows
+        // the dye seen through the surface (slightly refracted) plus a reflection of a soft sky,
+        // with a small sun glint on the steepest ripples.
+        float sh = u_edgeSharpness / 50.0;
+        vec2 t2 = texel * 1.5;
+        float hC = hAt(v_uv);
+        float hL = hAt(v_uv - vec2(t2.x, 0.0)), hR = hAt(v_uv + vec2(t2.x, 0.0));
+        float hD = hAt(v_uv - vec2(0.0, t2.y)), hU = hAt(v_uv + vec2(0.0, t2.y));
+        vec2 grad = vec2(hR - hL, hU - hD);
+        vec3 n = normalize(vec3(-grad * 4.0 * sh, 1.0));
+
+        vec3 dye = texture(u_density, v_uv - n.xy * 0.004 * sh).rgb * u_dyeExposure;
+        float dh = max(dye.r, max(dye.g, dye.b));
+
+        vec3 R = reflect(vec3(0.0, 0.0, -1.0), n);
+        float up = clamp(R.y * 2.2 + 0.25 - R.x * 0.6, 0.0, 1.0);
+        vec3 skyLight = vec3(0.30, 0.45, 0.58) * up * up;           // reflections only ever add light
+        float fres = clamp(0.04 + 1.4 * pow(1.0 - n.z, 1.2), 0.0, 0.4);
+
+        vec3 L = normalize(vec3(-0.45, 0.6, 0.66));
+        float glint = pow(max(dot(R, L), 0.0), 180.0) * 1.6 + pow(max(dot(R, L), 0.0), 18.0) * 0.12;
+        glint *= smoothstep(0.0, 0.04, length(grad) * sh);
+
+        vec3 deep = vec3(0.006, 0.018, 0.035) + vec3(0.0, 0.02, 0.04) * (1.0 - v_uv.y);
+        vec3 body = mix(deep, dye, smoothstep(0.0, 0.35, dh));
+        body = mix(body, body * 0.55 + dye * 0.45, smoothstep(0.35, 1.0, dh)); // keep saturated dye rich
+        finalColor = body + skyLight * fres + glint * vec3(1.0, 0.97, 0.9);
     }
     if (wallPresence > 0.5) finalColor = finalColor * 0.15 + vec3(0.13, 0.17, 0.23);
 
@@ -377,11 +413,11 @@ canvas.addEventListener('webglcontextrestored', () => location.reload(), false);
 
 /* ---------------- Settings ---------------- */
 const DEF = {
-  quality: 256, iters: 25, dt: 0.015, velDiss: 0.998, denDiss: 0.995, vort: 15,
+  quality: 256, iters: 25, dt: 0.015, velDiss: 0.998, denDiss: 0.999, fadeShape: 0, vort: 15,
   brushMode: 0, radius: 0.002, force: 25, exposure: 1.0, usePressure: true, pMin: 0.3, pMax: 1.0,
   colorMode: 'rainbow', color: '#2dd4bf',
   tilt: true, tiltStrength: 25, shake: true, haptics: true,
-  sharp: 50, clean: false,
+  sharp: 50, clean: true,
   emitter: false, emType: 0, emSize: 0.1, wave: 1, freq: 5, waveEq: 'Math.sin(t*5)*Math.cos(t*2)', emForce: 400, emColor: '#10b981',
   emAuto: false, emEqX: '0.5 + Math.sin(t*0.5)*0.3', emEqY: '0.5 + Math.cos(t*0.5)*0.3',
   tgAuto: false, tgEqX: '0.5 + Math.sin(t*0.3)*0.2', tgEqY: '0.5 + Math.cos(t*0.4)*0.2', showHandles: true,
@@ -389,7 +425,7 @@ const DEF = {
   obstacles: false, topoMode: 'voronoi', topoDensity: 8, topoJitter: 60
 };
 const PRESETS = {
-  'Water wakes': {},
+  'Water wakes': { clean: false, denDiss: 0.995 },
   'Ink': { denDiss: 0.999, velDiss: 0.995, vort: 5, clean: true, exposure: 1.2, radius: 0.0015, force: 20 },
   'Smoke': { denDiss: 0.99, velDiss: 0.999, vort: 32, clean: true, radius: 0.003, force: 30 },
   'Calm pond': { dt: 0.008, vort: 3, velDiss: 0.99, denDiss: 0.997, sharp: 70, brushMode: 0 },
@@ -398,6 +434,11 @@ const PRESETS = {
 };
 let S;
 try { S = Object.assign({}, DEF, JSON.parse(localStorage.getItem('ww-settings') || '{}')); } catch (e) { S = Object.assign({}, DEF); }
+// One-time move to the new defaults (fade 0.999, clean dye) for settings saved by older versions.
+try {
+  if ((+localStorage.getItem('ww-ver') || 1) < 2) { S.denDiss = DEF.denDiss; S.clean = DEF.clean; localStorage.setItem('ww-settings', JSON.stringify(S)); }
+  localStorage.setItem('ww-ver', '2');
+} catch (e) {}
 let saveTimer = 0;
 const persist = () => { clearTimeout(saveTimer); saveTimer = setTimeout(() => { try { localStorage.setItem('ww-settings', JSON.stringify(S)); } catch (e) {} }, 300); };
 
@@ -720,7 +761,10 @@ function step() {
 
   run('fAdvect', Object.assign({ u_velocity: ['i', 0], u_source: ['i', 0], u_isDye: ['i', 0], u_dt: ['f', dt], u_dissipation: ['f', S.velDiss] }, wall),
     [velocity.read.tex, velocity.read.tex, velocity.read.tex, texTopo], velocity.write); velocity.swap();
-  run('fAdvect', Object.assign({ u_velocity: ['i', 0], u_source: ['i', 1], u_isDye: ['i', 1], u_dt: ['f', dt], u_dissipation: ['f', fadeFrames > 0 ? 0.82 : (photoActive && S.photoKeep ? 1.0 : S.denDiss)] }, wall),
+  const dyeKeep = fadeFrames > 0 ? 0.82 : (photoActive && S.photoKeep ? 1.0 : S.denDiss);
+  const fadeMode = (fadeFrames > 0 || dyeKeep >= 1.0) ? 0 : +S.fadeShape;
+  run('fAdvect', Object.assign({ u_velocity: ['i', 0], u_source: ['i', 1], u_isDye: ['i', 1], u_dt: ['f', dt], u_dissipation: ['f', dyeKeep],
+    u_fadeMode: ['i', fadeMode], u_fadeRate: ['f', (1 - dyeKeep) / 3], u_seed: ['f', (simTime * 7.31) % 100] }, wall),
     [velocity.read.tex, density.read.tex, density.read.tex, texTopo], density.write); density.swap();
 
   if (S.tilt && (!photoActive || S.photoTilt) && (Math.abs(grav.x) + Math.abs(grav.y)) > 0.02) {
@@ -887,7 +931,7 @@ function section(title, open) {
   const d = document.createElement('details'); if (open) d.open = true;
   d.innerHTML = `<summary>${title}</summary>`; const s = document.createElement('div'); s.className = 'sec'; d.appendChild(s); body.appendChild(d); return s;
 }
-function fmt(v, digits) { return (+v).toFixed(digits); }
+function fmt(v, digits) { return typeof digits === 'function' ? digits(+v) : (+v).toFixed(digits); }
 function slider(sec, key, label, min, max, step, digits, note) {
   const r = document.createElement('div'); r.className = 'row';
   r.innerHTML = `<label><span>${label}</span><span class="v"></span></label><input type="range" min="${min}" max="${max}" step="${step}">` + (note ? `<div class="note">${note}</div>` : '');
@@ -971,7 +1015,11 @@ sec = section('Fluid');
 slider(sec, 'dt', 'Speed', 0, 0.1, 0.001, 3);
 slider(sec, 'vort', 'Swirl (vorticity)', 0, 50, 0.5, 1);
 slider(sec, 'velDiss', 'Momentum keep', 0.9, 1, 0.0005, 4, 'Higher = waves keep moving longer.');
-slider(sec, 'denDiss', 'Wake fade', 0.8, 1, 0.0005, 4, 'Higher = dye lingers longer.');
+slider(sec, 'denDiss', 'Wake fade', 0.8, 1, 0.0001, 4, 'Higher = dye lingers longer.');
+{ const sub = document.createElement('div'); sub.className = 'sub'; sec.appendChild(sub);
+  const FADE_NAMES = ['Classic', 'Linear', 'Parabolic', 'Ease-in', 'Ease-out'];
+  slider(sub, 'fadeShape', 'Fade shape', 0, 4, 1, v => FADE_NAMES[Math.round(v)],
+    'Classic: fades fast, then lingers faintly. Linear: steady fade, gone cleanly. Parabolic: quick at first, softening. Ease-in: holds bright, then drops away. Ease-out: quick drop, long soft tail.'); }
 seg(sec, 'iters', 'Physics fidelity', [[10, 'Fast'], [25, 'Balanced'], [60, 'Strict']]);
 
 // Motion
