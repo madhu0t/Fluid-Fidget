@@ -29,6 +29,7 @@
   .chip { height:40px; min-width:40px; padding:0 14px; border-radius:20px; border:1px solid rgba(255,255,255,.14);
     background:rgba(12,18,28,.55); backdrop-filter:blur(6px); -webkit-backdrop-filter:blur(6px); color:#dfe8f2;
     font-size:13px; font-weight:600; display:flex; align-items:center; gap:8px; }
+  #musicChip.on { color:#0b1018; background:rgba(45,212,191,.85); }
   .chip .dot { width:16px; height:16px; border-radius:50%; border:1px solid #fff8; }
 
   #hint { position:fixed; left:50%; top:calc(24px + env(safe-area-inset-top)); transform:translateX(-50%);
@@ -111,6 +112,7 @@
 <div id="modeChip">
   <button class="chip" id="colorChip"><span class="dot" id="colorDot"></span><span id="colorLabel">Rainbow</span></button>
   <button class="chip" id="brushChip">Wake + Dye</button>
+  <button class="chip" id="musicChip" title="React to music">&#9835;</button>
 </div>
 
 <div class="fab-col" id="fabs">
@@ -447,6 +449,8 @@ const DEF = {
   quality: 256, iters: 25, dt: 0.015, velDiss: 0.998, denDiss: 0.999, fadeShape: 0, vort: 15,
   brushMode: 0, radius: 0.002, force: 25, exposure: 1.0, usePressure: true, pMin: 0.3, pMax: 1.0,
   colorMode: 'rainbow', color: '#2dd4bf', mixMode: 'paint', hueSpeed: 0.6, emColorMode: 'rainbow', uiAlpha: 1.0,
+  music: false, musicSrc: 'playback', musicGain: 1.0, musicSmooth: 0.5,
+  m_pulse_band: 'beat', m_pulse_amt: 1.0, m_vort_band: 'bass', m_vort_amt: 0.5, m_speed_band: 'off', m_speed_amt: 0.5, m_emForce_band: 'off', m_emForce_amt: 0.5, m_emSize_band: 'off', m_emSize_amt: 0.5, m_emJit_band: 'off', m_emJit_amt: 0.5, m_tgJit_band: 'off', m_tgJit_amt: 0.5, m_exposure_band: 'off', m_exposure_amt: 0.5, m_hue_band: 'off', m_hue_amt: 0.5, m_shine_band: 'off', m_shine_amt: 0.5, m_push_band: 'off', m_push_amt: 0.5,
   tilt: true, tiltStrength: 25, shake: true, haptics: true,
   sharp: 50, clean: true,
   emitter: false, emType: 0, emSize: 0.1, wave: 1, freq: 5, waveEq: 'Math.sin(t*5)*Math.cos(t*2)', emForce: 400, emColor: '#10b981',
@@ -612,7 +616,92 @@ let fingerSeq = 0, simTime = 0;
 function colorForFinger(ptr) {
   if (S.colorMode === 'single') return hexToRgb(S.color);
   if (S.colorMode === 'finger') return hexToRgb(ptr.fcolor);
-  return hsl(simTime * S.hueSpeed + ptr.hueOff, 0.9, 0.55);
+  return hsl(simTime * S.hueSpeed + ptr.hueOff + mod('hue') * 0.5, 0.9, 0.55);
+}
+
+/* ---------------- Music ----------------
+   Bands (each 0..1 after automatic gain): bass, lowmid, mid, high, vol (overall) and beat (a kick that decays).
+   Any band can drive any of the "routes" below with an amount. */
+var AU = { bass: 0, lowmid: 0, mid: 0, high: 0, vol: 0, beat: 0 };
+const AU_KEYS = ['bass', 'lowmid', 'mid', 'high', 'vol'];
+const auPeak = [1e-4, 1e-4, 1e-4, 1e-4, 1e-4];
+let auBassAvg = 0, auLastBeat = 0, auState = 'off', auSilentFrames = 0;
+let webAudio = null; // browser fallback (microphone through the page) when the app's native bridge is missing
+function audioStart() {
+  const nat = window.WakesAudio;
+  if (nat) { setAudioState(nat.start(S.musicSrc)); return; }
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) { setAudioState('error:unsupported'); return; }
+  setAudioState('asking');
+  navigator.mediaDevices.getUserMedia({ audio: true }).then(stream => {
+    const ctx = new (window.AudioContext || window.webkitAudioContext)();
+    const an = ctx.createAnalyser(); an.fftSize = 2048; an.smoothingTimeConstant = 0;
+    ctx.createMediaStreamSource(stream).connect(an);
+    webAudio = { ctx, an, stream, buf: new Float32Array(an.frequencyBinCount) };
+    setAudioState('running');
+  }).catch(() => setAudioState('denied'));
+}
+function audioStop() {
+  if (window.WakesAudio) window.WakesAudio.stop();
+  if (webAudio) { webAudio.stream.getTracks().forEach(t => t.stop()); webAudio.ctx.close(); webAudio = null; }
+  for (const k in AU) AU[k] = 0;
+  setAudioState('off');
+}
+window.__audioState = st => setAudioState(st);
+function setAudioState(st) {
+  auState = st;
+  if (st === 'denied') { S.music = false; persist(); syncAll(); refreshChips(); toast('Microphone permission is needed to react to music'); }
+  else if (st.startsWith('error')) toast("Couldn't listen to " + (S.musicSrc === 'mic' ? 'the microphone' : 'phone audio') + (S.musicSrc === 'mic' ? '' : ' · try Microphone'));
+  updateMusicStatus();
+}
+function readRawBands() {
+  if (window.WakesAudio) {
+    const p = window.WakesAudio.bands().split(',').map(Number);
+    return p[5] > 1500 ? null : p.slice(0, 5);
+  }
+  if (webAudio) {
+    const { an, buf, ctx } = webAudio; an.getFloatFrequencyData(buf);
+    const hz = ctx.sampleRate / an.fftSize, edges = [20, 150, 500, 2000, 8000], out = [];
+    let tot = 0, tn = 0;
+    for (let b = 0; b < 4; b++) {
+      let sum = 0, n = 0;
+      for (let k = Math.max(1, Math.floor(edges[b] / hz)); k <= Math.min(buf.length - 1, Math.floor(edges[b + 1] / hz)); k++) { sum += Math.pow(10, buf[k] / 20); n++; }
+      out.push(n ? sum / n : 0); tot += sum; tn += n;
+    }
+    out.push(tn ? tot / tn : 0); return out;
+  }
+  return null;
+}
+function updateAudio() {
+  if (!S.music || auState !== 'running') { if (AU.vol || AU.beat) for (const k in AU) AU[k] = 0; return; }
+  const raw = readRawBands();
+  if (!raw) { auSilentFrames++; for (const k in AU) AU[k] *= 0.9; updateMusicStatus(); return; }
+  const loud = raw[4] > 1e-4; auSilentFrames = loud ? 0 : auSilentFrames + 1;
+  const rel = 0.04 + (1 - S.musicSmooth) * 0.5;      // how fast a band falls back
+  for (let i = 0; i < 5; i++) {
+    auPeak[i] = Math.max(raw[i], auPeak[i] * 0.9975, 1e-4);   // automatic gain: follows the loudest recent level
+    let n = Math.min(1, (raw[i] / auPeak[i]) * S.musicGain);
+    n = n * n * (3 - 2 * n);                          // gentle curve: quiet stays low, peaks pop
+    const k = AU_KEYS[i];
+    AU[k] = n > AU[k] ? AU[k] + (n - AU[k]) * 0.6 : AU[k] + (n - AU[k]) * rel;
+  }
+  // Beat: a bass hit clearly above its running average.
+  const now = performance.now();
+  if (raw[0] > auBassAvg * 1.35 && raw[0] > auPeak[0] * 0.35 && now - auLastBeat > 180) { AU.beat = 1; auLastBeat = now; }
+  else AU.beat *= 0.86;
+  auBassAvg = auBassAvg * 0.94 + raw[0] * 0.06;
+  if (sheetOpen) { drawMeter(); updateMusicStatus(); }
+}
+function mod(key) {
+  if (!S.music) return 0;
+  const b = S['m_' + key + '_band'];
+  return (!b || b === 'off') ? 0 : (AU[b] || 0) * S['m_' + key + '_amt'];
+}
+const routed = key => S.music && S['m_' + key + '_band'] && S['m_' + key + '_band'] !== 'off';
+// Smooth random wander used by the jitter routes.
+const jit = { ex: 0, ey: 0, tx: 0, ty: 0 };
+function stepJitter() {
+  jit.ex = jit.ex * 0.75 + (Math.random() - 0.5) * 0.5; jit.ey = jit.ey * 0.75 + (Math.random() - 0.5) * 0.5;
+  jit.tx = jit.tx * 0.75 + (Math.random() - 0.5) * 0.5; jit.ty = jit.ty * 0.75 + (Math.random() - 0.5) * 0.5;
 }
 
 /* ---------------- Touch / pen input ---------------- */
@@ -686,7 +775,7 @@ function splat(x, y, dx, dy, rgb, pmod) {
   const rad = S.radius * pmod, mode = +S.brushMode;
   if (mode === 0 || mode === 2) {
     run('fSplat', { u_target: ['i', 0], u_scale: ['2f', scaleX, scaleY], u_point: ['2f', x / W, y / H],
-      u_color: ['3f', dx * S.force, dy * S.force, 0], u_radius: ['f', rad], u_isVelocity: ['i', 1] }, [velocity.read.tex], velocity.write);
+      u_color: ['3f', dx * S.force * (1 + mod('push') * 2), dy * S.force * (1 + mod('push') * 2), 0], u_radius: ['f', rad], u_isVelocity: ['i', 1] }, [velocity.read.tex], velocity.write);
     velocity.swap();
   }
   if (mode === 0 || mode === 1) {
@@ -744,8 +833,14 @@ window.addEventListener('devicemotion', e => {
 });
 
 /* ---------------- Emitter ---------------- */
+const eqCache = new Map();
 function evalEq(src, t, fallback) {
-  try { const v = new Function('t', 'Math', 'return (' + src + ');')(t, Math); return Number.isFinite(v) ? v : fallback; } catch (_) { return fallback; }
+  try {
+    let f = eqCache.get(src);
+    if (!f) { f = new Function('t', 'Math', 'bass', 'lowmid', 'mid', 'high', 'vol', 'beat', 'return (' + src + ');'); eqCache.set(src, f); }
+    const v = f(t, Math, AU.bass, AU.lowmid, AU.mid, AU.high, AU.vol, AU.beat);
+    return Number.isFinite(v) ? v : fallback;
+  } catch (_) { return fallback; }
 }
 function waveValue(t) {
   const ph = t * S.freq;
@@ -765,7 +860,7 @@ const fountainPtr = { fcolor: '#22d3ee', hueOff: 0.5 };
 function fountainColor(fm) {
   const rising = fm > 0.5 && lastFm <= 0.5; lastFm = fm;
   switch (S.emColorMode) {
-    case 'rainbow': return hsl(simTime * S.hueSpeed + 0.33, 0.9, 0.55);
+    case 'rainbow': return hsl(simTime * S.hueSpeed + 0.33 + mod('hue') * 0.5, 0.9, 0.55);
     case 'brush': return colorForFinger(fountainPtr);
     case 'pulse': if (rising) pulseHue = (pulseHue + 0.21 + Math.random() * 0.25) % 1; return hsl(pulseHue, 0.9, 0.55);
     default: return hexToRgb(S.emColor);
@@ -775,14 +870,20 @@ function runEmitter(dt) {
   if (!S.emitter) return;
   if (S.emAuto) { emUV.x = evalEq(S.emEqX, simTime, 0.5); emUV.y = evalEq(S.emEqY, simTime, 0.5); }
   if (S.tgAuto) { tgUV.x = evalEq(S.tgEqX, simTime, 0.5); tgUV.y = evalEq(S.tgEqY, simTime, 0.5); }
-  const fm = waveValue(simTime);
+  let fm = waveValue(simTime);
+  if (routed('pulse')) { const a = S.m_pulse_amt; fm = fm * (1 - a) + AU[S.m_pulse_band] * a; } // fountain follows the music
   if (Math.abs(fm) < 0.001) return;
-  const dx = (tgUV.x - emUV.x) * scaleX, dy = (tgUV.y - emUV.y) * scaleY;
+  stepJitter();
+  const ej = mod('emJit') * 0.12, tj = mod('tgJit') * 0.2;
+  const ex = emUV.x + jit.ex * ej / scaleX, ey = emUV.y + jit.ey * ej / scaleY;
+  const tx = tgUV.x + jit.tx * tj / scaleX, ty = tgUV.y + jit.ty * tj / scaleY;
+  const force = S.emForce * (1 + mod('emForce') * 3);
+  const dx = (tx - ex) * scaleX, dy = (ty - ey) * scaleY;
   const d = Math.hypot(dx, dy) + 1e-4;
-  const vX = dx / d * S.emForce * dt * 60, vY = dy / d * S.emForce * dt * 60;
+  const vX = dx / d * force * dt * 60, vY = dy / d * force * dt * 60;
   const rgb = fountainColor(fm);
-  const u = { u_target: ['i', 0], u_scale: ['2f', scaleX, scaleY], u_emitterPos: ['2f', emUV.x, emUV.y], u_targetPos: ['2f', tgUV.x, tgUV.y],
-    u_type: ['i', +S.emType], u_size: ['f', S.emSize], u_radius: ['f', 0.0002], u_forceMult: ['f', fm] };
+  const u = { u_target: ['i', 0], u_scale: ['2f', scaleX, scaleY], u_emitterPos: ['2f', ex, ey], u_targetPos: ['2f', tx, ty],
+    u_type: ['i', +S.emType], u_size: ['f', S.emSize + mod('emSize') * 0.3], u_radius: ['f', 0.0002], u_forceMult: ['f', fm] };
   run('fEmitter', Object.assign({}, u, { u_color: ['3f', vX / 60, vY / 60, 0], u_isVelocity: ['i', 1] }), [velocity.read.tex], velocity.write); velocity.swap();
   run('fEmitter', Object.assign({}, u, { u_color: ['3f', rgb[0], rgb[1], rgb[2]], u_isVelocity: ['i', 0], u_paint: ['i', S.mixMode === 'paint' ? 1 : 0] }), [density.read.tex], density.write); density.swap();
 }
@@ -797,7 +898,7 @@ function clearAll() {
   }
 }
 function step() {
-  const dt = S.dt; if (dt <= 0) return;
+  const dt = S.dt * (1 + mod('speed') * 2); if (dt <= 0) return;
   simTime += dt;
   runEmitter(dt);
   const wall = { u_topo: ['i', 3], u_useTopo: ['i', S.obstacles ? 1 : 0], u_res: ['2f', W, H] };
@@ -821,7 +922,7 @@ function step() {
   }
 
   run('fCurl', { u_velocity: ['i', 0], u_res: ['2f', W, H] }, [velocity.read.tex], curlTex);
-  run('fVorticity', Object.assign({ u_velocity: ['i', 0], u_curl: ['i', 1], u_vorticity: ['f', S.vort], u_dt: ['f', dt] }, wall),
+  run('fVorticity', Object.assign({ u_velocity: ['i', 0], u_curl: ['i', 1], u_vorticity: ['f', Math.min(60, S.vort + mod('vort') * 40)], u_dt: ['f', dt] }, wall),
     [velocity.read.tex, curlTex.tex, curlTex.tex, texTopo], velocity.write); velocity.swap();
   run('fDivergence', Object.assign({ u_velocity: ['i', 0] }, wall), [velocity.read.tex, velocity.read.tex, velocity.read.tex, texTopo], divergence);
   run('fClear', { u_tex: ['i', 0], u_value: ['f', 0.8] }, [pressure.read.tex], pressure.write); pressure.swap();
@@ -837,13 +938,14 @@ let hideMarkers = false;
 function render() {
   run('fRender', {
     u_density: ['i', 0], u_topo: ['i', 3], u_useTopo: ['i', S.obstacles ? 1 : 0], u_res: ['2f', W, H], u_scale: ['2f', scaleX, scaleY],
-    u_edgeSharpness: ['f', S.sharp], u_cleanMode: ['i', S.clean ? 1 : 0], u_dyeExposure: ['f', S.exposure],
+    u_edgeSharpness: ['f', S.sharp * (1 + mod('shine') * 2)], u_cleanMode: ['i', S.clean ? 1 : 0], u_dyeExposure: ['f', S.exposure * (1 + mod('exposure') * 1.5)],
     u_showMarkers: ['i', (S.emitter && S.showHandles && !hideMarkers && !focusMode) ? 1 : 0], u_emPos: ['2f', emUV.x, emUV.y], u_tgPos: ['2f', tgUV.x, tgUV.y]
   }, [density.read.tex, density.read.tex, density.read.tex, texTopo], null);
 }
 
 let paused = false;
 function frame() {
+  updateAudio();
   applyPointers();
   if (!paused) step();
   render();
@@ -943,12 +1045,14 @@ $('btnSnap').onclick = () => { savePicture(); poke(); };
 const BRUSH_NAMES = ['Wake + Dye', 'Dye only', 'Wake only'];
 const COLOR_NAMES = { rainbow: 'Rainbow', finger: 'Per finger', single: 'One colour' };
 function refreshChips() {
+  $('musicChip').classList.toggle('on', !!S.music);
   $('brushChip').textContent = BRUSH_NAMES[+S.brushMode];
   $('colorLabel').textContent = COLOR_NAMES[S.colorMode];
   const dot = $('colorDot');
   dot.style.background = S.colorMode === 'single' ? S.color : S.colorMode === 'finger'
     ? 'conic-gradient(#22d3ee 0 33%, #f472b6 0 66%, #facc15 0)' : 'conic-gradient(red, yellow, lime, cyan, blue, magenta, red)';
 }
+$('musicChip').onclick = () => { S.music = !S.music; changed('music'); toast(S.music ? 'Reacting to music' : 'Music off'); poke(); };
 $('brushChip').onclick = () => { S.brushMode = (+S.brushMode + 1) % 3; changed('brushMode'); toast(BRUSH_NAMES[S.brushMode]); poke(); };
 // Quick colour palette: opens from the colour chip, sets the brush or the fountain colour without the settings sheet.
 let qpOpen = false, qpTarget = 'brush';
@@ -1137,6 +1241,60 @@ reroll.style.cssText = 'background:#1a2331;border:1px solid var(--line);color:va
 reroll.onclick = () => { topoJitter = {}; updateTopo(); buzz(10); }; obSub.appendChild(reroll);
 
 // Quality
+sec = section('Music');
+toggle(sec, 'music', 'React to music', 'Uses the microphone permission. "Phone audio" reads what your phone is playing (Spotify, YouTube…); some phones or apps block it, then use "Microphone".');
+const muSub = document.createElement('div'); muSub.className = 'sub'; sec.appendChild(muSub);
+seg(muSub, 'musicSrc', 'Listen to', [['playback', 'Phone audio'], ['mic', 'Microphone']]);
+const muStatus = document.createElement('div'); muStatus.className = 'note'; muSub.appendChild(muStatus);
+const meter = document.createElement('div'); meter.style.cssText = 'display:grid;grid-template-columns:repeat(6,1fr);gap:6px;align-items:end;height:54px';
+const meterBars = ['bass', 'lowmid', 'mid', 'high', 'vol', 'beat'].map(k => {
+  const col = document.createElement('div'); col.style.cssText = 'display:flex;flex-direction:column;align-items:center;gap:3px;height:100%;justify-content:flex-end';
+  const bar = document.createElement('div'); bar.style.cssText = 'width:100%;border-radius:3px;background:var(--accent);height:2%';
+  const lab = document.createElement('div'); lab.textContent = { bass: 'Bass', lowmid: 'Low', mid: 'Mid', high: 'High', vol: 'Vol', beat: 'Beat' }[k];
+  lab.style.cssText = 'font-size:10px;color:var(--dim)'; col.appendChild(bar); col.appendChild(lab); meter.appendChild(col); return [k, bar];
+});
+muSub.appendChild(meter);
+slider(muSub, 'musicGain', 'Sensitivity', 0.3, 3, 0.05, 2);
+slider(muSub, 'musicSmooth', 'Smoothness', 0, 1, 0.05, 2, 'Low = snappy and twitchy. High = flowing.');
+const rh = document.createElement('div'); rh.className = 'note'; rh.style.marginTop = '6px';
+rh.textContent = 'What the music moves: pick a band for each, and how strongly.'; muSub.appendChild(rh);
+const BAND_OPTS = [['off', 'Off'], ['bass', 'Bass'], ['lowmid', 'Low-mid'], ['mid', 'Mid'], ['high', 'High'], ['vol', 'Volume'], ['beat', 'Beat']];
+function routeRow(key, label) {
+  const r = document.createElement('div'); r.className = 'row';
+  r.innerHTML = `<label><span>${label}</span><span class="v"></span></label>
+    <div style="display:flex;gap:10px;align-items:center"><select style="width:42%">${BAND_OPTS.map(([v, t]) => `<option value="${v}">${t}</option>`).join('')}</select>
+    <input type="range" min="0" max="1" step="0.05" style="flex:1"></div>`;
+  const sel = r.querySelector('select'), rng = r.querySelector('input'), out = r.querySelector('.v');
+  const bk = 'm_' + key + '_band', ak = 'm_' + key + '_amt';
+  const sync = () => { sel.value = S[bk]; rng.value = S[ak]; rng.disabled = S[bk] === 'off'; rng.style.opacity = S[bk] === 'off' ? 0.35 : 1;
+    out.textContent = S[bk] === 'off' ? '' : Math.round(S[ak] * 100) + '%'; };
+  sel.addEventListener('change', () => { S[bk] = sel.value; changed(bk); });
+  rng.addEventListener('input', () => { S[ak] = parseFloat(rng.value); out.textContent = Math.round(S[ak] * 100) + '%'; persist(); });
+  binders[bk] = sync; sync(); muSub.appendChild(r);
+}
+routeRow('pulse', 'Fountain pulse');
+routeRow('emForce', 'Fountain force');
+routeRow('emSize', 'Fountain size');
+routeRow('emJit', 'Fountain source jitter');
+routeRow('tgJit', 'Fountain aim jitter');
+routeRow('vort', 'Swirl');
+routeRow('speed', 'Speed');
+routeRow('push', 'Brush push');
+routeRow('exposure', 'Dye brightness');
+routeRow('hue', 'Rainbow colour shift');
+routeRow('shine', 'Water shine');
+const eqTip = document.createElement('div'); eqTip.className = 'note';
+eqTip.textContent = 'Fountain routes need the fountain on. Your equations can also use bass, lowmid, mid, high, vol and beat (0 to 1), e.g. 0.5 + Math.sin(t*0.5)*0.3 + bass*0.1';
+muSub.appendChild(eqTip);
+function drawMeter() { for (const [k, bar] of meterBars) bar.style.height = Math.max(2, AU[k] * 100) + '%'; }
+function updateMusicStatus() {
+  const msg = !S.music ? 'Off' : auState === 'asking' ? 'Waiting for microphone permission…'
+    : auState === 'denied' ? 'Permission denied' : auState.startsWith('error') ? (S.musicSrc === 'mic' ? "Couldn't open the microphone" : "This phone won't share its audio. Switch to Microphone.")
+    : auState !== 'running' ? 'Starting…' : auSilentFrames > 120 ? 'Listening, but hearing silence. Play something' + (S.musicSrc === 'playback' ? ', or switch to Microphone if music is playing' : '') + '.'
+    : 'Listening to ' + (S.musicSrc === 'mic' ? 'the microphone' : 'phone audio');
+  if (muStatus.textContent !== msg) muStatus.textContent = msg;
+}
+
 sec = section('Interface');
 slider(sec, 'uiAlpha', 'Controls opacity', 0.1, 1, 0.05, v => Math.round(v * 100) + '%',
   'Makes the buttons, chips and panels see-through. Colour swatches stay solid. Tip: the frame button hides everything.');
@@ -1155,6 +1313,7 @@ function visibility() {
   emEq.classList.toggle('hidden', !S.emAuto);
   tgEq.classList.toggle('hidden', !S.tgAuto);
   obSub.classList.toggle('hidden', !S.obstacles);
+  muSub.classList.toggle('hidden', !S.music);
 }
 function applyUiAlpha() {
   const a = Math.max(0.1, Math.min(1, +S.uiAlpha));
@@ -1165,6 +1324,7 @@ function syncAll() { for (const k in binders) binders[k](); visibility(); applyU
 function changed(key) {
   persist(); syncAll(); refreshChips();
   if (key === 'quality') { initGrids(); }
+  if (key === 'music' || key === 'musicSrc') { audioStop(); if (S.music) audioStart(); }
   if (key === 'obstacles' || key.startsWith('topo')) updateTopo();
 }
 $('btnReset').onclick = () => { S = Object.assign({}, DEF); syncAll(); persist(); refreshChips(); initGrids(); toast('Settings reset'); };
@@ -1200,6 +1360,7 @@ window.addEventListener('resize', () => { clearTimeout(resizeT); resizeT = setTi
 syncAll(); refreshChips();
 initGrids();
 poke();
+if (S.music) audioStart();
 setTimeout(() => $('hint').style.opacity = 0, 4500);
 // Window for automated tests only.
 function probe() {
@@ -1215,7 +1376,7 @@ function probe() {
   gl.bindFramebuffer(gl.FRAMEBUFFER, null);
   return { vmax: +vmax.toFixed(1), vmean: +(vsum / (W * H)).toFixed(2), edgeVmax: +edgeV.toFixed(1), edgeDye: +(edge / ne).toFixed(4), innerDye: +(inner / ni).toFixed(4) };
 }
-window.__ww = { probe, S, step, render, splat: (x, y, dx, dy) => splat(x, y, dx, dy, [0.2, 0.9, 0.8], 1), grav, get W() { return W; }, get H() { return H; }, FMT };
+window.__ww = { AU, probe, S, step, render, splat: (x, y, dx, dy) => splat(x, y, dx, dy, [0.2, 0.9, 0.8], 1), grav, get W() { return W; }, get H() { return H; }, FMT };
 requestAnimationFrame(frame);
 })();
 </script>

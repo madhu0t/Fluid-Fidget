@@ -13,6 +13,7 @@ the GPU solves the Navier–Stokes equations in real time (WebGL2).
 - Obstacles: Voronoi cells or Delaunay triangles that the fluid flows around
 - Photo as dye: take a photo or pick one from the gallery and smudge it with your fingers
 - Focus mode: hide every control; two-finger double-tap or Back brings them back
+- Music: phone audio or microphone drives the fountain, swirl, speed, jitter, colours and more; equations can use bass, mid, high, beat
 - Save a picture to Pictures › Water Wakes
 - Settings are remembered
 

@@ -39,6 +39,7 @@ public class MainActivity extends Activity {
     private static final int PICK_PHOTO = 1001;
     private static final int TAKE_PHOTO = 1002;
     private WebView web;
+    private AudioBridge audio;
     private ValueCallback<Uri[]> fileCallback;
     private Uri cameraUri;
 
@@ -65,6 +66,8 @@ public class MainActivity extends Activity {
         web.setVerticalScrollBarEnabled(false);
         web.setHorizontalScrollBarEnabled(false);
         web.addJavascriptInterface(new NativeBridge(), "WakesNative");
+        audio = new AudioBridge(this, web);
+        web.addJavascriptInterface(audio, "WakesAudio");
         web.setWebViewClient(new WebViewClient() {
             @Override
             public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
@@ -242,14 +245,24 @@ public class MainActivity extends Activity {
     }
 
     @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] results) {
+        super.onRequestPermissionsResult(requestCode, permissions, results);
+        if (requestCode == AudioBridge.PERMISSION_REQUEST && audio != null) {
+            audio.onPermissionResult(results.length > 0 && results[0] == android.content.pm.PackageManager.PERMISSION_GRANTED);
+        }
+    }
+
+    @Override
     protected void onPause() {
         super.onPause();
+        if (audio != null) audio.pause();
         if (web != null) { web.onPause(); web.pauseTimers(); }
     }
 
     @Override
     protected void onResume() {
         super.onResume();
+        if (audio != null) audio.resume();
         if (web != null) { web.onResume(); web.resumeTimers(); }
         goImmersive();
     }
@@ -264,6 +277,7 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        if (audio != null) audio.stop();
         if (web != null) web.destroy();
         super.onDestroy();
     }
