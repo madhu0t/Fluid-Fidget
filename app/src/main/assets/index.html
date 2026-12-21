@@ -141,6 +141,7 @@ void main() { v_uv = a_position * 0.5 + 0.5; gl_Position = vec4(a_position, 0.0,
 uniform sampler2D u_topo;
 uniform int u_useTopo;
 float isObstacle(vec2 coord) { return (u_useTopo == 1 && texture(u_topo, coord).r > 0.5) ? 1.0 : 0.0; }
+float edgeCells(vec2 uv) { vec2 d = min(uv, 1.0 - uv) * u_res; return min(d.x, d.y); }
 float isWall(vec2 coord) {
     vec2 e = 1.0 / u_res;
     if (coord.x < e.x || coord.x > 1.0 - e.x || coord.y < e.y || coord.y > 1.0 - e.y) return 1.0;
@@ -171,7 +172,7 @@ vec4 fadeDye(vec4 s) {
     float nh = max(h - dh, 0.0);
     vec3 rgb = s.rgb * (nh / h);
     // Tiny dither so very slow fades still move on phones that store dye at half precision.
-    if (nh > 0.0) rgb = max(rgb + (hash(gl_FragCoord.xy) - 0.5) * 0.0007, 0.0);
+    if (nh > 0.01) rgb = max(rgb + (hash(gl_FragCoord.xy) - 0.5) * 0.0007, 0.0);
     return vec4(rgb, s.a);
 }
 void main() {
@@ -264,6 +265,9 @@ void main() {
     force *= u_vorticity * C;
     force.y *= -1.0;
     force *= 1.0 / (1.0 + length(vel) / 150.0);
+    float nearObs = max(max(isObstacle(v_uv + vec2(2.0 * t.x, 0.0)), isObstacle(v_uv - vec2(2.0 * t.x, 0.0))),
+                        max(isObstacle(v_uv + vec2(0.0, 2.0 * t.y)), isObstacle(v_uv - vec2(0.0, 2.0 * t.y))));
+    force *= smoothstep(1.5, 8.0, edgeCells(v_uv)) * (1.0 - nearObs);
     outColor = vec4(vel + force * u_dt, 0.0, 1.0);
 }
 </script>
@@ -335,6 +339,7 @@ void main() {
     vel *= clamp(1.0 - wall, 0.0, 1.0);
     float speed = length(vel);
     vel *= 1.0 - 0.04 * smoothstep(220.0, 500.0, speed);
+    vel *= mix(0.88, 1.0, smoothstep(1.0, 4.0, edgeCells(v_uv)));
     if (speed > 500.0) vel = vel / speed * 500.0;
     outColor = vec4(vel, 0.0, 1.0);
 }
@@ -1123,7 +1128,20 @@ initGrids();
 poke();
 setTimeout(() => $('hint').style.opacity = 0, 4500);
 // Window for automated tests only.
-window.__ww = { S, step, render, splat: (x, y, dx, dy) => splat(x, y, dx, dy, [0.2, 0.9, 0.8], 1), grav, get W() { return W; }, get H() { return H; }, FMT };
+function probe() {
+  const read = fb => { gl.bindFramebuffer(gl.FRAMEBUFFER, fb.fbo); const a = new Float32Array(W * H * 4); gl.readPixels(0, 0, W, H, gl.RGBA, gl.FLOAT, a); return a; };
+  const v = read(velocity.read), d = read(density.read);
+  let vmax = 0, vsum = 0, edge = 0, inner = 0, ne = 0, ni = 0, edgeV = 0;
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+    const i = (y * W + x) * 4, sp = Math.hypot(v[i], v[i + 1]), h = Math.max(d[i], d[i + 1], d[i + 2]);
+    vmax = Math.max(vmax, sp); vsum += sp;
+    const nearEdge = x < 4 || y < 4 || x >= W - 4 || y >= H - 4;
+    if (nearEdge) { edge += h; ne++; edgeV = Math.max(edgeV, sp); } else { inner += h; ni++; }
+  }
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  return { vmax: +vmax.toFixed(1), vmean: +(vsum / (W * H)).toFixed(2), edgeVmax: +edgeV.toFixed(1), edgeDye: +(edge / ne).toFixed(4), innerDye: +(inner / ni).toFixed(4) };
+}
+window.__ww = { probe, S, step, render, splat: (x, y, dx, dy) => splat(x, y, dx, dy, [0.2, 0.9, 0.8], 1), grav, get W() { return W; }, get H() { return H; }, FMT };
 requestAnimationFrame(frame);
 })();
 </script>
