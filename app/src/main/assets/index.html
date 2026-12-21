@@ -20,10 +20,12 @@
   .fab svg { width:22px; height:22px; stroke:currentColor; fill:none; stroke-width:2; stroke-linecap:round; stroke-linejoin:round; }
   .fab:active { transform:scale(.92); background:rgba(45,212,191,.3); }
   .fab.on { color:#fcd34d; border-color:#fcd34d77; }
-  .fab-col.idle { opacity:.25; }
+  .fab-col { opacity:var(--ui-a, 1); }
+  .fab-col.idle { opacity:calc(var(--ui-a, 1) * .3); }
 
   #modeChip { position:fixed; left:12px; bottom:calc(16px + env(safe-area-inset-bottom)); z-index:5; display:flex; gap:8px; transition:opacity .4s; }
-  #modeChip.idle { opacity:.25; }
+  #modeChip { opacity:var(--ui-a, 1); }
+  #modeChip.idle { opacity:calc(var(--ui-a, 1) * .3); }
   .chip { height:40px; min-width:40px; padding:0 14px; border-radius:20px; border:1px solid rgba(255,255,255,.14);
     background:rgba(12,18,28,.55); backdrop-filter:blur(6px); -webkit-backdrop-filter:blur(6px); color:#dfe8f2;
     font-size:13px; font-weight:600; display:flex; align-items:center; gap:8px; }
@@ -37,8 +39,8 @@
     font-size:13px; z-index:30; opacity:0; transition:opacity .3s; pointer-events:none; }
 
   /* Settings sheet */
-  #scrim { position:fixed; inset:0; background:rgba(0,0,0,.25); z-index:19; display:none; }
-  #sheet { position:fixed; left:0; right:0; bottom:0; max-height:72vh; z-index:20; background:var(--panel);
+  #scrim { position:fixed; inset:0; background:transparent; z-index:19; display:none; }
+  #sheet { position:fixed; left:0; right:0; bottom:0; max-height:72vh; z-index:20; background:rgba(17,23,34,var(--ui-bg, .97));
     border-top-left-radius:18px; border-top-right-radius:18px; border-top:1px solid var(--line);
     transform:translateY(105%); transition:transform .28s cubic-bezier(.2,.8,.2,1); display:flex; flex-direction:column;
     padding-bottom:env(safe-area-inset-bottom); box-shadow:0 -10px 40px rgba(0,0,0,.5); }
@@ -47,6 +49,7 @@
   .sheet-head { display:flex; align-items:center; justify-content:space-between; padding:4px 16px 8px; flex:none; }
   .sheet-head h2 { margin:0; font-size:16px; font-weight:700; letter-spacing:.3px; }
   .sheet-head button { background:none; border:none; color:var(--accent); font-size:14px; font-weight:600; padding:8px; }
+  #sheet, #quickPal, #photoMenu { text-shadow:0 1px 3px rgba(0,0,0,.9); }
   .sheet-body { overflow-y:auto; padding:0 16px 24px; -webkit-overflow-scrolling:touch; }
 
   .presets { display:flex; gap:8px; overflow-x:auto; padding:4px 0 12px; }
@@ -82,12 +85,20 @@
   .sub { padding-left:12px; border-left:2px solid var(--line); display:flex; flex-direction:column; gap:12px; }
   .hidden { display:none !important; }
 
-  body.focus .fab-col, body.focus #modeChip, body.focus #hint, body.focus #photoMenu { opacity:0 !important; pointer-events:none !important; transition:opacity .5s; }
+  body.sheet-open .fab-col, body.sheet-open #modeChip { opacity:0 !important; pointer-events:none; }
+  body.focus .fab-col, body.focus #modeChip, body.focus #hint, body.focus #photoMenu, body.focus #quickPal { opacity:0 !important; pointer-events:none !important; transition:opacity .5s; }
   #photoMenu { position:fixed; right:70px; z-index:25; display:none; flex-direction:column; gap:6px;
-    background:rgba(17,23,34,.96); border:1px solid var(--line); border-radius:14px; padding:6px; box-shadow:0 8px 30px rgba(0,0,0,.5); }
+    background:rgba(17,23,34,var(--ui-bg, .97)); border:1px solid var(--line); border-radius:14px; padding:6px; box-shadow:0 8px 30px rgba(0,0,0,.5); }
   #photoMenu.open { display:flex; }
   #photoMenu button { background:none; border:none; color:var(--text); text-align:left; padding:12px 14px; font-size:14px; border-radius:10px; white-space:nowrap; }
   #photoMenu button:active { background:#1f3a4a; }
+  #quickPal { position:fixed; left:12px; right:12px; bottom:calc(66px + env(safe-area-inset-bottom)); z-index:24; display:none;
+    flex-direction:column; gap:10px; border:1px solid var(--line); border-radius:16px; padding:12px; box-shadow:0 8px 30px rgba(0,0,0,.5); }
+  #quickPal.open { display:flex; }
+  #quickPal .swatches div { opacity:1 !important; }
+  #quickPal .qrow { display:flex; align-items:center; gap:10px; color:#c9d5e3; font-size:13px; }
+  #quickPal .qrow input[type=range] { flex:1; }
+  .panelbg { background:rgba(17,23,34,var(--ui-bg, .97)); }
   #fatal { position:fixed; inset:0; display:none; align-items:center; justify-content:center; text-align:center; padding:32px; z-index:50; background:var(--bg); color:#fca5a5; line-height:1.5; }
 </style>
 </head>
@@ -111,6 +122,14 @@
   <button class="fab" id="btnSettings" title="Settings"><svg viewBox="0 0 24 24"><path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M20 18h0"/><circle cx="16" cy="6" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="18" r="2"/></svg></button>
 </div>
 
+<div id="quickPal" class="panelbg">
+  <div class="seg" id="qpTarget"><button data-t="brush" class="sel">Brush</button><button data-t="fountain">Fountain</button></div>
+  <div class="seg" id="qpMode"></div>
+  <div class="swatches" id="qpSwatches"></div>
+  <div class="qrow"><span>Custom</span><input type="color" id="qpCustom"><span style="margin-left:auto">Rainbow speed</span></div>
+  <div class="qrow"><input type="range" id="qpHue" min="0.05" max="3" step="0.05"></div>
+  <div class="seg" id="qpMix"><button data-m="paint">Paint (mix like ink)</button><button data-m="light">Light (adds, can go white)</button></div>
+</div>
 <div id="photoMenu">
   <button id="pmCamera">Take a photo</button>
   <button id="pmGallery">Choose from gallery</button>
@@ -195,19 +214,23 @@ void main() {
 <script id="fSplat" type="x-shader/x-fragment">#version 300 es
 precision highp float; precision highp sampler2D;
 in vec2 v_uv; out vec4 outColor;
-uniform sampler2D u_target; uniform vec2 u_scale; uniform vec3 u_color;
+uniform sampler2D u_target; uniform vec2 u_scale; uniform vec3 u_color; uniform int u_paint;
 uniform vec2 u_point; uniform float u_radius; uniform int u_isVelocity;
 void main() {
     vec2 p = (v_uv - u_point) * u_scale;
-    vec3 base = texture(u_target, v_uv).xyz + exp(-dot(p, p) / u_radius) * u_color;
-    outColor = (u_isVelocity == 1) ? vec4(clamp(base, -500.0, 500.0), 1.0) : vec4(clamp(base, 0.0, 1.0), 1.0);
+    float w = exp(-dot(p, p) / u_radius);
+    vec3 old = texture(u_target, v_uv).xyz;
+    if (u_isVelocity == 1) { outColor = vec4(clamp(old + w * u_color, -500.0, 500.0), 1.0); return; }
+    // Paint: the brush colour replaces what is underneath (like ink). Light: colours add up (like lamps, can go white).
+    vec3 dye = (u_paint == 1) ? mix(old, u_color, clamp(w, 0.0, 1.0)) : old + w * u_color;
+    outColor = vec4(clamp(dye, 0.0, 1.0), 1.0);
 }
 </script>
 
 <script id="fEmitter" type="x-shader/x-fragment">#version 300 es
 precision highp float; precision highp sampler2D;
 in vec2 v_uv; out vec4 outColor;
-uniform sampler2D u_target; uniform vec2 u_scale; uniform vec3 u_color;
+uniform sampler2D u_target; uniform vec2 u_scale; uniform vec3 u_color; uniform int u_paint;
 uniform vec2 u_emitterPos; uniform vec2 u_targetPos; uniform int u_type;
 uniform float u_size; uniform float u_radius; uniform float u_forceMult; uniform int u_isVelocity;
 float sdLine(vec2 p, vec2 a, vec2 b) { vec2 pa = p - a, ba = b - a; float h = clamp(dot(pa, ba) / dot(ba, ba), 0.0, 1.0); return length(pa - ba * h); }
@@ -218,8 +241,11 @@ void main() {
     else if (u_type == 1) dist = abs(length(p - eP) - u_size);
     else if (u_type == 2) { vec2 dir = normalize(tP - eP + vec2(0.0001)); vec2 perp = vec2(-dir.y, dir.x); dist = sdLine(p, eP + perp * u_size, eP - perp * u_size); }
     else dist = max(0.0, length(p - eP) - u_size);
-    vec3 base = texture(u_target, v_uv).xyz + u_color * exp(-dist * dist / u_radius) * u_forceMult;
-    outColor = (u_isVelocity == 1) ? vec4(clamp(base, -500.0, 500.0), 1.0) : vec4(clamp(base, 0.0, 1.0), 1.0);
+    float w = exp(-dist * dist / u_radius) * u_forceMult;
+    vec3 old = texture(u_target, v_uv).xyz;
+    if (u_isVelocity == 1) { outColor = vec4(clamp(old + u_color * w, -500.0, 500.0), 1.0); return; }
+    vec3 dye = (u_paint == 1) ? mix(old, u_color, clamp(w, 0.0, 1.0)) : old + u_color * w;
+    outColor = vec4(clamp(dye, 0.0, 1.0), 1.0);
 }
 </script>
 
@@ -420,7 +446,7 @@ canvas.addEventListener('webglcontextrestored', () => location.reload(), false);
 const DEF = {
   quality: 256, iters: 25, dt: 0.015, velDiss: 0.998, denDiss: 0.999, fadeShape: 0, vort: 15,
   brushMode: 0, radius: 0.002, force: 25, exposure: 1.0, usePressure: true, pMin: 0.3, pMax: 1.0,
-  colorMode: 'rainbow', color: '#2dd4bf',
+  colorMode: 'rainbow', color: '#2dd4bf', mixMode: 'paint', hueSpeed: 0.6, emColorMode: 'rainbow', uiAlpha: 1.0,
   tilt: true, tiltStrength: 25, shake: true, haptics: true,
   sharp: 50, clean: true,
   emitter: false, emType: 0, emSize: 0.1, wave: 1, freq: 5, waveEq: 'Math.sin(t*5)*Math.cos(t*2)', emForce: 400, emColor: '#10b981',
@@ -586,7 +612,7 @@ let fingerSeq = 0, simTime = 0;
 function colorForFinger(ptr) {
   if (S.colorMode === 'single') return hexToRgb(S.color);
   if (S.colorMode === 'finger') return hexToRgb(ptr.fcolor);
-  return hsl(simTime * 0.6 + ptr.hueOff, 0.9, 0.55);
+  return hsl(simTime * S.hueSpeed + ptr.hueOff, 0.9, 0.55);
 }
 
 /* ---------------- Touch / pen input ---------------- */
@@ -665,7 +691,7 @@ function splat(x, y, dx, dy, rgb, pmod) {
   }
   if (mode === 0 || mode === 1) {
     run('fSplat', { u_target: ['i', 0], u_scale: ['2f', scaleX, scaleY], u_point: ['2f', x / W, y / H],
-      u_color: ['3f', rgb[0], rgb[1], rgb[2]], u_radius: ['f', rad], u_isVelocity: ['i', 0] }, [density.read.tex], density.write);
+      u_color: ['3f', rgb[0], rgb[1], rgb[2]], u_radius: ['f', rad], u_isVelocity: ['i', 0], u_paint: ['i', S.mixMode === 'paint' ? 1 : 0] }, [density.read.tex], density.write);
     density.swap();
   }
 }
@@ -733,6 +759,18 @@ function waveValue(t) {
   }
   return 1;
 }
+// Fountain colour: one colour, rainbow over time, same as the brush, or a new colour on every pulse.
+let pulseHue = Math.random(), lastFm = 0;
+const fountainPtr = { fcolor: '#22d3ee', hueOff: 0.5 };
+function fountainColor(fm) {
+  const rising = fm > 0.5 && lastFm <= 0.5; lastFm = fm;
+  switch (S.emColorMode) {
+    case 'rainbow': return hsl(simTime * S.hueSpeed + 0.33, 0.9, 0.55);
+    case 'brush': return colorForFinger(fountainPtr);
+    case 'pulse': if (rising) pulseHue = (pulseHue + 0.21 + Math.random() * 0.25) % 1; return hsl(pulseHue, 0.9, 0.55);
+    default: return hexToRgb(S.emColor);
+  }
+}
 function runEmitter(dt) {
   if (!S.emitter) return;
   if (S.emAuto) { emUV.x = evalEq(S.emEqX, simTime, 0.5); emUV.y = evalEq(S.emEqY, simTime, 0.5); }
@@ -742,11 +780,11 @@ function runEmitter(dt) {
   const dx = (tgUV.x - emUV.x) * scaleX, dy = (tgUV.y - emUV.y) * scaleY;
   const d = Math.hypot(dx, dy) + 1e-4;
   const vX = dx / d * S.emForce * dt * 60, vY = dy / d * S.emForce * dt * 60;
-  const rgb = hexToRgb(S.emColor);
+  const rgb = fountainColor(fm);
   const u = { u_target: ['i', 0], u_scale: ['2f', scaleX, scaleY], u_emitterPos: ['2f', emUV.x, emUV.y], u_targetPos: ['2f', tgUV.x, tgUV.y],
     u_type: ['i', +S.emType], u_size: ['f', S.emSize], u_radius: ['f', 0.0002], u_forceMult: ['f', fm] };
   run('fEmitter', Object.assign({}, u, { u_color: ['3f', vX / 60, vY / 60, 0], u_isVelocity: ['i', 1] }), [velocity.read.tex], velocity.write); velocity.swap();
-  run('fEmitter', Object.assign({}, u, { u_color: ['3f', rgb[0], rgb[1], rgb[2]], u_isVelocity: ['i', 0] }), [density.read.tex], density.write); density.swap();
+  run('fEmitter', Object.assign({}, u, { u_color: ['3f', rgb[0], rgb[1], rgb[2]], u_isVelocity: ['i', 0], u_paint: ['i', S.mixMode === 'paint' ? 1 : 0] }), [density.read.tex], density.write); density.swap();
 }
 
 /* ---------------- Simulation step ---------------- */
@@ -876,7 +914,7 @@ canvas.addEventListener('pointerdown', () => { if (photoMenuOpen) openPhotoMenu(
 var focusMode = false, lastTwoFinger = 0;
 function setFocus(on) {
   focusMode = on;
-  if (on) { openSheet(false); openPhotoMenu(false); }
+  if (on) { openSheet(false); openPhotoMenu(false); openQuickPal(false); }
   document.body.classList.toggle('focus', on);
   toast(on ? 'Controls hidden · two-finger double-tap or Back to show' : 'Controls shown');
   buzz(12);
@@ -889,7 +927,7 @@ let idleTimer = 0;
 function poke() {
   $('fabs').classList.remove('idle'); $('modeChip').classList.remove('idle');
   clearTimeout(idleTimer);
-  idleTimer = setTimeout(() => { if (!sheetOpen && !photoMenuOpen) { $('fabs').classList.add('idle'); $('modeChip').classList.add('idle'); } }, 3500);
+  idleTimer = setTimeout(() => { if (!sheetOpen && !photoMenuOpen && !qpOpen) { $('fabs').classList.add('idle'); $('modeChip').classList.add('idle'); } }, 3500);
 }
 let toastTimer = 0;
 function toast(msg) { const t = $('toast'); t.textContent = msg; t.style.opacity = 1; clearTimeout(toastTimer); toastTimer = setTimeout(() => t.style.opacity = 0, 1800); }
@@ -912,14 +950,38 @@ function refreshChips() {
     ? 'conic-gradient(#22d3ee 0 33%, #f472b6 0 66%, #facc15 0)' : 'conic-gradient(red, yellow, lime, cyan, blue, magenta, red)';
 }
 $('brushChip').onclick = () => { S.brushMode = (+S.brushMode + 1) % 3; changed('brushMode'); toast(BRUSH_NAMES[S.brushMode]); poke(); };
-$('colorChip').onclick = () => {
-  const order = ['rainbow', 'finger', 'single']; S.colorMode = order[(order.indexOf(S.colorMode) + 1) % 3];
-  changed('colorMode'); toast(COLOR_NAMES[S.colorMode]); poke();
-};
+// Quick colour palette: opens from the colour chip, sets the brush or the fountain colour without the settings sheet.
+let qpOpen = false, qpTarget = 'brush';
+const QP_MODES = { brush: [['rainbow', 'Rainbow'], ['finger', 'Per finger'], ['single', 'One colour']],
+                   fountain: [['rainbow', 'Rainbow'], ['brush', 'As brush'], ['pulse', 'Per pulse'], ['single', 'One colour']] };
+const qpModeKey = () => qpTarget === 'brush' ? 'colorMode' : 'emColorMode';
+const qpColorKey = () => qpTarget === 'brush' ? 'color' : 'emColor';
+function qpRender() {
+  $('qpTarget').classList.toggle('hidden', !S.emitter);
+  if (!S.emitter) qpTarget = 'brush';
+  [...$('qpTarget').children].forEach(b => b.classList.toggle('sel', b.dataset.t === qpTarget));
+  const mode = S[qpModeKey()];
+  $('qpMode').innerHTML = '';
+  QP_MODES[qpTarget].forEach(([v, t]) => { const b = document.createElement('button'); b.textContent = t; b.classList.toggle('sel', mode === v);
+    b.onclick = () => { S[qpModeKey()] = v; changed(qpModeKey()); qpRender(); }; $('qpMode').appendChild(b); });
+  [...$('qpSwatches').children].forEach(d => d.classList.toggle('sel', mode === 'single' && d.dataset.c === S[qpColorKey()]));
+  $('qpCustom').value = S[qpColorKey()];
+  $('qpHue').value = S.hueSpeed;
+  [...$('qpMix').children].forEach(b => b.classList.toggle('sel', b.dataset.m === S.mixMode));
+}
+PALETTE.forEach(c => { const d = document.createElement('div'); d.style.background = c; d.dataset.c = c;
+  d.onclick = () => { S[qpColorKey()] = c; S[qpModeKey()] = 'single'; changed(qpColorKey()); qpRender(); buzz(8); }; $('qpSwatches').appendChild(d); });
+[...$('qpTarget').children].forEach(b => b.onclick = () => { qpTarget = b.dataset.t; qpRender(); });
+[...$('qpMix').children].forEach(b => b.onclick = () => { S.mixMode = b.dataset.m; changed('mixMode'); qpRender(); });
+$('qpCustom').addEventListener('input', e => { S[qpColorKey()] = e.target.value; S[qpModeKey()] = 'single'; changed(qpColorKey()); qpRender(); });
+$('qpHue').addEventListener('input', e => { S.hueSpeed = parseFloat(e.target.value); changed('hueSpeed'); });
+function openQuickPal(o) { qpOpen = o; if (o) { openSheet(false); qpRender(); } $('quickPal').classList.toggle('open', o); poke(); }
+$('colorChip').onclick = () => openQuickPal(!qpOpen);
+canvas.addEventListener('pointerdown', () => { if (qpOpen) openQuickPal(false); }, true);
 
 let sheetOpen = false;
-function openSheet(o) { sheetOpen = o; $('sheet').classList.toggle('open', o); $('scrim').style.display = o ? 'block' : 'none'; poke(); }
-$('btnSettings').onclick = () => openSheet(!sheetOpen);
+function openSheet(o) { sheetOpen = o; document.body.classList.toggle('sheet-open', o); $('sheet').classList.toggle('open', o); $('scrim').style.display = o ? 'block' : 'none'; poke(); }
+$('btnSettings').onclick = () => { openQuickPal(false); openSheet(!sheetOpen); };
 $('scrim').onclick = () => openSheet(false);
 $('scrim').addEventListener('touchstart', () => openSheet(false), { passive: true });
 // Swipe the sheet down by its handle to close.
@@ -927,7 +989,7 @@ $('scrim').addEventListener('touchstart', () => openSheet(false), { passive: tru
   head.forEach(h => { h.addEventListener('touchstart', e => y0 = e.touches[0].clientY, { passive: true });
     h.addEventListener('touchend', e => { if (y0 !== null && e.changedTouches[0].clientY - y0 > 40) openSheet(false); y0 = null; }); }); })();
 // Android back button: close the settings sheet first (called from MainActivity).
-window.__back = () => { if (focusMode) { setFocus(false); return true; } if (photoMenuOpen) { openPhotoMenu(false); return true; } if (sheetOpen) { openSheet(false); return true; } return false; };
+window.__back = () => { if (qpOpen) { openQuickPal(false); return true; } if (focusMode) { setFocus(false); return true; } if (photoMenuOpen) { openPhotoMenu(false); return true; } if (sheetOpen) { openSheet(false); return true; } return false; };
 
 /* ---------------- Settings sheet builder ---------------- */
 const body = $('sheetBody');
@@ -1006,6 +1068,8 @@ PALETTE.forEach(c => { const d = document.createElement('div'); d.style.backgrou
   d.onclick = () => { S.color = c; S.colorMode = 'single'; syncAll(); changed('color'); }; swRow.appendChild(d); });
 binders.__sw = () => [...swRow.children].forEach(d => d.classList.toggle('sel', S.colorMode === 'single' && d.dataset.c === S.color));
 colorIn(sec, 'color', 'Custom colour');
+seg(sec, 'mixMode', 'Colour mixing', [['paint', 'Paint (like ink)'], ['light', 'Light (adds up)']]);
+slider(sec, 'hueSpeed', 'Rainbow speed', 0.05, 3, 0.05, 2);
 seg(sec, 'brushMode', 'Brush', [[0, 'Wake + Dye'], [1, 'Dye only'], [2, 'Wake only']]);
 slider(sec, 'radius', 'Brush size', 0.0002, 0.02, 0.0001, 4);
 slider(sec, 'force', 'Push strength', 1, 200, 1, 0);
@@ -1051,7 +1115,8 @@ select(emSub, 'wave', 'Rhythm', [[0, 'Constant'], [1, 'Sine'], [2, 'Strobe'], [3
 const waveEqRow = textIn(emSub, 'waveEq', 'Equation (t = time)');
 slider(emSub, 'freq', 'Rhythm speed', 0.5, 30, 0.5, 1);
 slider(emSub, 'emForce', 'Jet force', 10, 1000, 1, 0);
-colorIn(emSub, 'emColor', 'Jet colour');
+seg(emSub, 'emColorMode', 'Jet colour', [['rainbow', 'Rainbow'], ['brush', 'As brush'], ['pulse', 'Per pulse'], ['single', 'Pick']]);
+colorIn(emSub, 'emColor', 'Picked jet colour');
 toggle(emSub, 'showHandles', 'Show handles');
 toggle(emSub, 'emAuto', 'Auto-move source');
 const emEq = document.createElement('div'); emEq.className = 'sub'; emSub.appendChild(emEq);
@@ -1072,6 +1137,10 @@ reroll.style.cssText = 'background:#1a2331;border:1px solid var(--line);color:va
 reroll.onclick = () => { topoJitter = {}; updateTopo(); buzz(10); }; obSub.appendChild(reroll);
 
 // Quality
+sec = section('Interface');
+slider(sec, 'uiAlpha', 'Controls opacity', 0.1, 1, 0.05, v => Math.round(v * 100) + '%',
+  'Makes the buttons, chips and panels see-through. Colour swatches stay solid. Tip: the frame button hides everything.');
+
 sec = section('Quality');
 seg(sec, 'quality', 'Grid resolution', [[128, 'Low'], [192, 'Medium'], [256, 'High'], [384, 'Ultra']]);
 const qn = document.createElement('div'); qn.className = 'note'; qn.textContent = 'Lower it if the motion stutters or the phone gets warm. Changing it clears the screen.'; sec.appendChild(qn);
@@ -1087,7 +1156,12 @@ function visibility() {
   tgEq.classList.toggle('hidden', !S.tgAuto);
   obSub.classList.toggle('hidden', !S.obstacles);
 }
-function syncAll() { for (const k in binders) binders[k](); visibility(); }
+function applyUiAlpha() {
+  const a = Math.max(0.1, Math.min(1, +S.uiAlpha));
+  document.documentElement.style.setProperty('--ui-a', a);              // floating buttons and chips
+  document.documentElement.style.setProperty('--ui-bg', (0.97 * a).toFixed(3)); // panel backgrounds (swatches stay solid)
+}
+function syncAll() { for (const k in binders) binders[k](); visibility(); applyUiAlpha(); }
 function changed(key) {
   persist(); syncAll(); refreshChips();
   if (key === 'quality') { initGrids(); }
