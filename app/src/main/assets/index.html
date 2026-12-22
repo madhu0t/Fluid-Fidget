@@ -4,7 +4,12 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
 <title>Water Wakes</title>
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Water Wakes">
 <script src="d3-delaunay.min.js"></script>
+<script src="qrcode.min.js"></script>
 <style>
   :root { --bg:#05080d; --panel:#111722; --line:#243042; --text:#e6edf5; --dim:#8a99ad; --accent:#2dd4bf; }
   * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
@@ -100,11 +105,44 @@
   #quickPal .qrow { display:flex; align-items:center; gap:10px; color:#c9d5e3; font-size:13px; }
   #quickPal .qrow input[type=range] { flex:1; }
   .panelbg { background:rgba(17,23,34,var(--ui-bg, .97)); }
+  /* Second screen: the phone becomes a touchpad (body.casting), the tablet shows only the fluid (body.display) */
+  #pad { position:fixed; inset:0; width:100vw; height:100vh; touch-action:none; display:none; z-index:1; background:var(--bg); }
+  body.casting #pad { display:block; }
+  body.casting .fab-col { left:0; right:0; bottom:calc(68px + env(safe-area-inset-bottom)); flex-direction:row; justify-content:center; gap:5px; }
+  body.casting .fab { width:44px; height:44px; }
+  body.casting #btnCast { color:#0b1018; background:rgba(45,212,191,.85); }
+  body.casting #photoMenu { right:12px; }
+  body.casting #hint { display:none; }
+  #castPanel { position:fixed; left:50%; top:50%; transform:translate(-50%,-50%); width:min(340px, calc(100vw - 32px)); max-height:calc(100vh - 32px); overflow-y:auto; z-index:26; display:none;
+    flex-direction:column; gap:14px; background:#111722; border:1px solid var(--line); border-radius:18px; padding:18px; box-shadow:0 12px 50px rgba(0,0,0,.6); line-height:1.45; }
+  #castPanel.open { display:flex; }
+  #castPanel h2 { margin:0; font-size:17px; }
+  #castQr { align-self:center; background:#fff; border-radius:12px; padding:10px; line-height:0; }
+  #castQr svg { width:190px; height:190px; }
+  #castUrl { text-align:center; font-family:ui-monospace, monospace; font-size:15px; color:var(--accent); user-select:text; -webkit-user-select:text; }
+  #castPanel .btns { display:flex; gap:10px; }
+  #castPanel .btns button { flex:1; border:1px solid var(--line); background:#1a2331; color:var(--text); border-radius:12px; padding:12px; font-size:14px; font-weight:600; }
+  body.display .fab-col, body.display #modeChip, body.display #hint, body.display #sheet { display:none; }
+  #dispNote { position:fixed; left:50%; bottom:calc(28px + env(safe-area-inset-bottom)); transform:translateX(-50%); z-index:6; display:none; align-items:center; gap:14px;
+    background:rgba(12,18,28,.8); border:1px solid rgba(255,255,255,.14); border-radius:24px; padding:10px 18px; font-size:15px; transition:opacity .6s; white-space:nowrap; }
+  body.display #dispNote { display:flex; }
+  #dispNote.gone { opacity:0; pointer-events:none; }
+  #dispNote button { background:var(--accent); color:#0b1018; border:none; border-radius:16px; padding:10px 16px; font-size:15px; font-weight:600; }
   #fatal { position:fixed; inset:0; display:none; align-items:center; justify-content:center; text-align:center; padding:32px; z-index:50; background:var(--bg); color:#fca5a5; line-height:1.5; }
 </style>
 </head>
 <body>
 <canvas id="sim"></canvas>
+<canvas id="pad"></canvas>
+<div id="dispNote"><span id="dispText">Connecting to the phone…</span><button id="dispFull">Full screen</button></div>
+<div id="castPanel">
+  <h2>Show on another screen</h2>
+  <div id="castStatus"></div>
+  <div id="castQr"></div>
+  <div id="castUrl"></div>
+  <label class="tog" id="castSideRow"><span>Hold the phone sideways</span><input type="checkbox" id="castSide"></label>
+  <div class="btns"><button id="castStop">Stop</button><button id="castClose">Close</button></div>
+</div>
 
 <div id="hint">Swipe to make waves · Tilt to pour the dye · Shake to clear</div>
 <div id="toast"></div>
@@ -121,6 +159,7 @@
   <button class="fab" id="btnSnap" title="Save picture"><svg viewBox="0 0 24 24"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></svg></button>
   <button class="fab" id="btnPause" title="Pause"><svg viewBox="0 0 24 24" id="pauseIcon"><path d="M9 5v14M15 5v14"/></svg></button>
   <button class="fab" id="btnClear" title="Clear"><svg viewBox="0 0 24 24"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg></button>
+  <button class="fab hidden" id="btnCast" title="Show on another screen"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg></button>
   <button class="fab" id="btnSettings" title="Settings"><svg viewBox="0 0 24 24"><path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M20 18h0"/><circle cx="16" cy="6" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="18" r="2"/></svg></button>
 </div>
 
@@ -438,9 +477,11 @@ void main() {
 (() => {
 'use strict';
 const canvas = document.getElementById('sim');
+const DISPLAY = !!window.WW_DISPLAY;   // true on the tablet, when the phone serves this page as a second screen
+if (DISPLAY) document.body.classList.add('display');
 const fatal = msg => { const f = document.getElementById('fatal'); f.style.display = 'flex'; f.textContent = msg; };
 const gl = canvas.getContext('webgl2', { preserveDrawingBuffer: true, antialias: false, alpha: false, powerPreference: 'high-performance' });
-if (!gl) { fatal("This phone's browser engine doesn't support WebGL2, which the fluid simulation needs. Updating Android System WebView (Play Store) usually fixes this."); return; }
+if (!gl) { fatal(DISPLAY ? "This browser doesn't support WebGL2. On an iPad it needs iPadOS 15 or newer." : "This phone's browser engine doesn't support WebGL2, which the fluid simulation needs. Updating Android System WebView (Play Store) usually fixes this."); return; }
 canvas.addEventListener('webglcontextlost', e => { e.preventDefault(); }, false);
 canvas.addEventListener('webglcontextrestored', () => location.reload(), false);
 
@@ -475,7 +516,8 @@ try {
   localStorage.setItem('ww-ver', '2');
 } catch (e) {}
 let saveTimer = 0;
-const persist = () => { clearTimeout(saveTimer); saveTimer = setTimeout(() => { try { localStorage.setItem('ww-settings', JSON.stringify(S)); } catch (e) {} }, 300); };
+var castLive = false, castDirty = false;   // second screen: connected, and settings waiting to be sent
+const persist = () => { castDirty = true; if (DISPLAY) return; clearTimeout(saveTimer); saveTimer = setTimeout(() => { try { localStorage.setItem('ww-settings', JSON.stringify(S)); } catch (e) {} }, 300); };
 
 /* ---------------- GL setup ---------------- */
 const wallCode = document.getElementById('sharedWallLogic').text;
@@ -563,7 +605,7 @@ function run(name, uni, textures, target) {
 /* ---------------- Sizing ---------------- */
 let scaleX = 1, scaleY = 1; // grid uv -> "short side" units
 function resizeCanvas() {
-  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const dpr = Math.min(window.devicePixelRatio || 1, DISPLAY ? 1.5 : 2);
   canvas.width = Math.round(innerWidth * dpr); canvas.height = Math.round(innerHeight * dpr);
 }
 function initGrids() {
@@ -672,6 +714,7 @@ function readRawBands() {
   return null;
 }
 function updateAudio() {
+  if (DISPLAY) { remoteAudio(); return; }
   if (!S.music || auState !== 'running') { if (AU.vol || AU.beat) for (const k in AU) AU[k] = 0; return; }
   const raw = readRawBands();
   if (!raw) { auSilentFrames++; for (const k in AU) AU[k] *= 0.9; updateMusicStatus(); return; }
@@ -788,7 +831,8 @@ function splat(x, y, dx, dy, rgb, pmod) {
 // Once per frame: turn each finger's path since the last frame into a few smooth splats.
 function applyPointers() {
   const step = Math.max(2, Math.sqrt(S.radius) * Math.min(W, H) * 0.5);
-  for (const ptr of pointers.values()) {
+  for (const [id, ptr] of pointers) {
+    if (ptr.gone) pointers.delete(id);   // lifted on the phone: draw what is left, then forget it
     const rgb = colorForFinger(ptr);
     if (ptr.fresh) { ptr.fresh = false; if (!ptr.path.length) { splat(ptr.px, ptr.py, 0, 0, rgb, ptr.pmod); continue; } }
     if (!ptr.path.length) continue;
@@ -813,6 +857,7 @@ function applyPointers() {
 let grav = { x: 0, y: 0 };
 let shakeHits = [];
 window.addEventListener('devicemotion', e => {
+  if (DISPLAY) return;   // the phone sends its own tilt
   const a = e.accelerationIncludingGravity;
   if (a && a.x !== null) {
     // Device axes: x to the right, y to the top of the screen. Gravity pulls opposite the measured reaction.
@@ -890,8 +935,9 @@ function runEmitter(dt) {
 
 /* ---------------- Simulation step ---------------- */
 let fadeFrames = 0;
-function fadeOut() { fadeFrames = 24; setPhotoActive(false); }
+function fadeOut() { castCmd('fade'); fadeFrames = 24; setPhotoActive(false); }
 function clearAll() {
+  castCmd('clear');
   setPhotoActive(false);
   for (const fb of [velocity.read, velocity.write, density.read, density.write, pressure.read, pressure.write]) {
     gl.bindFramebuffer(gl.FRAMEBUFFER, fb.fbo); gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT);
@@ -939,12 +985,14 @@ function render() {
   run('fRender', {
     u_density: ['i', 0], u_topo: ['i', 3], u_useTopo: ['i', S.obstacles ? 1 : 0], u_res: ['2f', W, H], u_scale: ['2f', scaleX, scaleY],
     u_edgeSharpness: ['f', S.sharp * (1 + mod('shine') * 2)], u_cleanMode: ['i', S.clean ? 1 : 0], u_dyeExposure: ['f', S.exposure * (1 + mod('exposure') * 1.5)],
-    u_showMarkers: ['i', (S.emitter && S.showHandles && !hideMarkers && !focusMode) ? 1 : 0], u_emPos: ['2f', emUV.x, emUV.y], u_tgPos: ['2f', tgUV.x, tgUV.y]
+    u_showMarkers: ['i', (S.emitter && S.showHandles && !hideMarkers && !focusMode && (!DISPLAY || remoteDrag)) ? 1 : 0], u_emPos: ['2f', emUV.x, emUV.y], u_tgPos: ['2f', tgUV.x, tgUV.y]
   }, [density.read.tex, density.read.tex, density.read.tex, texTopo], null);
 }
 
 let paused = false;
 function frame() {
+  if (castLive) { updateAudio(); padFrame(); requestAnimationFrame(frame); return; }
+  if (DISPLAY) countFrame();
   updateAudio();
   applyPointers();
   if (!paused) step();
@@ -982,7 +1030,7 @@ function applyPhoto() {
 }
 function usePhoto(img) {
   photoImg = img;
-  applyPhoto();
+  applyPhoto(); photoId = String(Date.now()); castPhoto();
   // Smudging looks best with the photo shown as-is and a brush that only pushes.
   S.clean = true; S.brushMode = 2; syncAll(); persist(); refreshChips();
   toast('Photo loaded · brush set to Wake only');
@@ -1002,13 +1050,13 @@ document.getElementById('galIn').addEventListener('change', onPick);
 let photoMenuOpen = false;
 function openPhotoMenu(o) {
   photoMenuOpen = o; const m = document.getElementById('photoMenu');
-  if (o) { const r = document.getElementById('btnPhoto').getBoundingClientRect(); m.style.bottom = (innerHeight - r.bottom) + 'px'; }
+  if (o) { const r = document.getElementById('btnPhoto').getBoundingClientRect(); m.style.bottom = (castLive ? innerHeight - r.top + 8 : innerHeight - r.bottom) + 'px'; }
   m.classList.toggle('open', o);
 }
 document.getElementById('btnPhoto').onclick = e => { e.stopPropagation(); openPhotoMenu(!photoMenuOpen); poke(); };
 document.getElementById('pmCamera').onclick = () => { openPhotoMenu(false); document.getElementById('camIn').click(); };
 document.getElementById('pmGallery').onclick = () => { openPhotoMenu(false); document.getElementById('galIn').click(); };
-document.getElementById('pmRestore').onclick = () => { openPhotoMenu(false); if (photoImg) { applyPhoto(); toast('Photo restored'); } };
+document.getElementById('pmRestore').onclick = () => { openPhotoMenu(false); if (photoImg) { applyPhoto(); castCmd('restore'); toast('Photo restored'); } };
 document.getElementById('pmRemove').onclick = () => { openPhotoMenu(false); clearAll(); toast('Photo removed'); };
 canvas.addEventListener('pointerdown', () => { if (photoMenuOpen) openPhotoMenu(false); }, true);
 
@@ -1036,11 +1084,11 @@ function toast(msg) { const t = $('toast'); t.textContent = msg; t.style.opacity
 
 $('btnClear').onclick = () => { clearAll(); buzz(20); poke(); };
 $('btnPause').onclick = () => {
-  paused = !paused; $('btnPause').classList.toggle('on', paused);
+  paused = !paused; castCmd('pause', paused); $('btnPause').classList.toggle('on', paused);
   $('pauseIcon').innerHTML = paused ? '<path d="M7 5l12 7-12 7z"/>' : '<path d="M9 5v14M15 5v14"/>';
   toast(paused ? 'Paused (you can still paint)' : 'Running'); poke();
 };
-$('btnSnap').onclick = () => { savePicture(); poke(); };
+$('btnSnap').onclick = () => { if (castLive) castSnap(); else savePicture(); poke(); };
 
 const BRUSH_NAMES = ['Wake + Dye', 'Dye only', 'Wake only'];
 const COLOR_NAMES = { rainbow: 'Rainbow', finger: 'Per finger', single: 'One colour' };
@@ -1093,7 +1141,7 @@ $('scrim').addEventListener('touchstart', () => openSheet(false), { passive: tru
   head.forEach(h => { h.addEventListener('touchstart', e => y0 = e.touches[0].clientY, { passive: true });
     h.addEventListener('touchend', e => { if (y0 !== null && e.changedTouches[0].clientY - y0 > 40) openSheet(false); y0 = null; }); }); })();
 // Android back button: close the settings sheet first (called from MainActivity).
-window.__back = () => { if (qpOpen) { openQuickPal(false); return true; } if (focusMode) { setFocus(false); return true; } if (photoMenuOpen) { openPhotoMenu(false); return true; } if (sheetOpen) { openSheet(false); return true; } return false; };
+window.__back = () => { if (castPanelOpen) { openCast(false); return true; } if (qpOpen) { openQuickPal(false); return true; } if (focusMode) { setFocus(false); return true; } if (photoMenuOpen) { openPhotoMenu(false); return true; } if (sheetOpen) { openSheet(false); return true; } return false; };
 
 /* ---------------- Settings sheet builder ---------------- */
 const body = $('sheetBody');
@@ -1238,7 +1286,7 @@ slider(obSub, 'topoDensity', 'Density', 4, 16, 1, 0);
 slider(obSub, 'topoJitter', 'Randomness %', 0, 100, 1, 0);
 const reroll = document.createElement('button'); reroll.textContent = 'New random pattern';
 reroll.style.cssText = 'background:#1a2331;border:1px solid var(--line);color:var(--text);border-radius:10px;padding:10px;font-size:13px';
-reroll.onclick = () => { topoJitter = {}; updateTopo(); buzz(10); }; obSub.appendChild(reroll);
+reroll.onclick = () => { castCmd('reroll'); topoJitter = {}; updateTopo(); buzz(10); }; obSub.appendChild(reroll);
 
 // Quality
 sec = section('Music');
@@ -1330,10 +1378,13 @@ function changed(key) {
 $('btnReset').onclick = () => { S = Object.assign({}, DEF); syncAll(); persist(); refreshChips(); initGrids(); toast('Settings reset'); };
 
 /* ---------------- Save picture ---------------- */
+function pictureName() {
+  const d = new Date(), pad = n => String(n).padStart(2, '0');
+  return `WaterWakes_${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}_${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}.png`;
+}
 function savePicture() {
   hideMarkers = true; render(); const url = canvas.toDataURL('image/png'); hideMarkers = false;
-  const d = new Date(), pad = n => String(n).padStart(2, '0');
-  const name = `WaterWakes_${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}_${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}.png`;
+  const name = pictureName();
   const b64 = url.slice(url.indexOf(',') + 1);
   const nat = window.WakesNative;
   if (nat && nat.available()) {
@@ -1348,6 +1399,245 @@ function savePicture() {
   }
 }
 
+/* ---------------- Second screen ----------------
+   The app serves this same page to a tablet. The tablet (DISPLAY) runs the simulation; the phone turns into a touchpad
+   and sends finger positions, tilt, music levels, settings and commands as small JSON messages. */
+const CAST = window.WakesCast || null;
+var castPanelOpen = false, photoId = '', remoteDrag = false;
+let screenAspect = 0.75, screenFps = 0, castUrl = '', castSide = false;
+try { castSide = localStorage.getItem('ww-side') === '1'; } catch (e) {}
+const castSend = m => { if (castLive) CAST.send(JSON.stringify(m)); };
+function castCmd(c, v) { castSend({ t: 'c', c, v }); }
+
+// Phone: the touchpad. It has the tablet's proportions, so a circle stays a circle.
+const pad = $('pad'), padCtx = pad.getContext('2d');
+const padPts = new Map();
+let padDrag = null, padQ = [], padDots = [], padHandles = false, lastState = 0, lastTilt = '', lastAudio = false;
+function padRect() {
+  const asp = castSide ? 1 / screenAspect : screenAspect;
+  const top = 28, w0 = innerWidth - 24, h0 = innerHeight - top - 132;
+  const w = Math.min(w0, h0 * asp), h = w / asp;
+  return { x: (innerWidth - w) / 2, y: top + Math.max(0, (h0 - h) / 2), w, h };
+}
+// Sideways means the top of the phone points left: "right" on the tablet is down on the phone.
+function padUV(e) {
+  const r = padRect(), a = (e.clientX - r.x) / r.w, b = (e.clientY - r.y) / r.h;
+  const inside = a >= 0 && a <= 1 && b >= 0 && b <= 1, c = v => +Math.max(0, Math.min(1, v)).toFixed(4);
+  return castSide ? { u: c(b), v: c(a), inside } : { u: c(a), v: c(1 - b), inside };
+}
+function padXY(u, v) { const r = padRect(); return castSide ? [r.x + v * r.w, r.y + u * r.h] : [r.x + u * r.w, r.y + (1 - v) * r.h]; }
+pad.addEventListener('pointerdown', e => {
+  e.preventDefault(); poke();
+  if (photoMenuOpen) openPhotoMenu(false);
+  if (qpOpen) openQuickPal(false);
+  try { pad.setPointerCapture(e.pointerId); } catch (_) {}
+  const p = padUV(e);
+  if (S.emitter && S.showHandles && !focusMode && padPts.size === 0) {
+    const near = (n, auto) => { const q = padXY(n.x, n.y); return auto ? 1e9 : Math.hypot(q[0] - e.clientX, q[1] - e.clientY); };
+    const dE = near(emUV, S.emAuto), dT = near(tgUV, S.tgAuto);
+    if (Math.min(dE, dT) < 30) { padDrag = { id: e.pointerId, n: dE <= dT ? emUV : tgUV }; padHandles = true; buzz(12); return; }
+  }
+  if (focusMode && padPts.size === 1) {
+    const now = performance.now();
+    if (now - lastTwoFinger < 450) { setFocus(false); lastTwoFinger = 0; } else lastTwoFinger = now;
+  }
+  if (!p.inside) return;
+  padPts.set(e.pointerId, { x: e.clientX, y: e.clientY, travel: 0 });
+  padQ.push([e.pointerId, 0, p.u, p.v, +pressureMod(e).toFixed(3)]);
+  padDots.push([e.clientX, e.clientY, 1]);
+}, { passive: false });
+pad.addEventListener('pointermove', e => {
+  if (padDrag && padDrag.id === e.pointerId) { const p = padUV(e); padDrag.n.x = p.u; padDrag.n.y = p.v; padHandles = true; return; }
+  const pt = padPts.get(e.pointerId); if (!pt) return;
+  const evs = e.getCoalescedEvents ? e.getCoalescedEvents() : [e], pm = +pressureMod(e).toFixed(3);
+  for (const ev of (evs.length ? evs : [e])) {
+    const p = padUV(ev); padQ.push([e.pointerId, 1, p.u, p.v, pm]);
+    pt.travel += Math.hypot(ev.clientX - pt.x, ev.clientY - pt.y); pt.x = ev.clientX; pt.y = ev.clientY;
+    padDots.push([ev.clientX, ev.clientY, 1]);
+  }
+  if (pt.travel > 45) { pt.travel = 0; buzz(4); }
+}, { passive: true });
+function padUp(e) {
+  if (padDrag && padDrag.id === e.pointerId) { padDrag = null; padHandles = true; return; }
+  if (padPts.delete(e.pointerId)) padQ.push([e.pointerId, 2]);
+}
+pad.addEventListener('pointerup', padUp);
+pad.addEventListener('pointercancel', padUp);
+pad.addEventListener('contextmenu', e => e.preventDefault());
+
+function sendHandles() { castSend({ t: 'h', e: [emUV.x, emUV.y], g: [tgUV.x, tgUV.y], d: !!padDrag }); }
+function padFrame() {
+  const now = performance.now();
+  if (castDirty && now - lastState > 50) { castDirty = false; lastState = now; castSend({ t: 's', s: S }); }
+  if (padHandles) { padHandles = false; sendHandles(); }
+  const m = { t: 'f' };
+  if (padQ.length) { m.p = padQ; padQ = []; }
+  const g = castSide ? [-grav.y, grav.x] : [grav.x, grav.y], gs = g.map(v => v.toFixed(2)).join();
+  if (S.tilt && gs !== lastTilt) { lastTilt = gs; m.g = g.map(v => +v.toFixed(3)); }
+  const audio = S.music && auState === 'running';
+  if (audio || lastAudio) m.a = ['bass', 'lowmid', 'mid', 'high', 'vol', 'beat'].map(k => +AU[k].toFixed(3));
+  lastAudio = audio;
+  if (m.p || m.g || m.a) castSend(m);
+  drawPad();
+}
+function drawPad() {
+  const d = Math.min(devicePixelRatio || 1, 2), w = Math.round(innerWidth * d), h = Math.round(innerHeight * d);
+  if (pad.width !== w || pad.height !== h) { pad.width = w; pad.height = h; }
+  const c = padCtx, r = padRect(); c.setTransform(d, 0, 0, d, 0, 0); c.clearRect(0, 0, innerWidth, innerHeight);
+  c.fillStyle = '#0a1019'; c.strokeStyle = focusMode ? '#1a2433' : '#2c3b50'; c.lineWidth = 1.5;
+  c.beginPath(); c.roundRect ? c.roundRect(r.x, r.y, r.w, r.h, 14) : c.rect(r.x, r.y, r.w, r.h); c.fill(); c.stroke();
+  if (!focusMode) {
+    c.save(); c.translate(r.x + r.w / 2, r.y + r.h / 2); if (castSide) c.rotate(Math.PI / 2);
+    c.fillStyle = '#55657b'; c.font = '14px system-ui, sans-serif'; c.textAlign = 'center';
+    c.fillText('Swipe here', 0, -4); c.fillText('The water moves on the other screen', 0, 16); c.restore();
+  }
+  const col = S.colorMode === 'single' ? hexToRgb(S.color) : hsl(now01() * S.hueSpeed, 0.9, 0.6);
+  c.fillStyle = `rgb(${col.map(v => Math.round(v * 255)).join()})`;
+  if (padDots.length > 400) padDots.splice(0, padDots.length - 400);
+  padDots = padDots.filter(p => (p[2] -= 0.04) > 0);
+  for (const p of padDots) { c.globalAlpha = p[2] * 0.5; c.beginPath(); c.arc(p[0], p[1], 4 + 12 * p[2], 0, 7); c.fill(); }
+  c.globalAlpha = 1;
+  if (S.emitter && S.showHandles && !focusMode) {
+    c.lineWidth = 3;
+    if (!S.emAuto) { const q = padXY(emUV.x, emUV.y); c.strokeStyle = '#1aff66'; c.beginPath(); c.arc(q[0], q[1], 13, 0, 7); c.stroke(); }
+    if (!S.tgAuto) { const q = padXY(tgUV.x, tgUV.y); c.strokeStyle = '#ff4059'; c.beginPath(); c.moveTo(q[0] - 12, q[1]); c.lineTo(q[0] + 12, q[1]); c.moveTo(q[0], q[1] - 12); c.lineTo(q[0], q[1] + 12); c.stroke(); }
+  }
+}
+const now01 = () => performance.now() / 1000 * 0.9;
+
+function castPhoto() {
+  if (!castLive || !photoImg) return;
+  const c = document.createElement('canvas'), iw = photoImg.naturalWidth || photoImg.width, ih = photoImg.naturalHeight || photoImg.height;
+  const k = Math.min(1, 1280 / Math.max(iw, ih)); c.width = Math.round(iw * k); c.height = Math.round(ih * k);
+  c.getContext('2d').drawImage(photoImg, 0, 0, c.width, c.height);
+  castSend({ t: 'c', c: 'photo', v: c.toDataURL('image/jpeg', 0.88), id: photoId });
+}
+function castSnap() { const k = CAST.expectPicture(pictureName()); castCmd('snap', k); toast('Saving the picture from the other screen'); buzz(15); }
+function castAll() { castDirty = false; castSend({ t: 's', s: S }); sendHandles(); castCmd('pause', paused); lastTilt = ''; if (photoActive) castPhoto(); }
+function setCastLive(on) {
+  if (on === castLive) return;
+  castLive = on; document.body.classList.toggle('casting', on);
+  pointers.clear(); padPts.clear(); activeDrag = padDrag = null; padQ = []; padDots = [];
+}
+function openCast(o) {
+  castPanelOpen = o; $('castPanel').classList.toggle('open', o);
+  if (o) { openSheet(false); openQuickPal(false); openPhotoMenu(false); castUrl = CAST.start(); castRefresh(true); $('scrim').style.display = 'block'; }
+  else { $('scrim').style.display = 'none'; if (!CAST.running()) setCastLive(false); }
+  poke();
+}
+function castRefresh(force) {
+  if (!castPanelOpen) return;
+  const url = CAST.status() || CAST.start();
+  if (url !== castUrl || force) {
+    castUrl = url; $('castUrl').textContent = url;
+    if (url) { const q = qrcode(0, 'M'); q.addData(url); q.make(); $('castQr').innerHTML = q.createSvgTag({ cellSize: 4, margin: 0, scalable: true }); }
+  }
+  $('castQr').classList.toggle('hidden', !url || castLive); $('castUrl').classList.toggle('hidden', !url || castLive);
+  $('castSideRow').classList.toggle('hidden', !castLive); $('castStop').classList.toggle('hidden', !url);
+  $('castStatus').textContent = castLive ? 'Connected' + (screenFps ? ' · ' + screenFps + ' frames per second' : '') + '. Close this and swipe on the phone.'
+    + (screenFps && screenFps < 30 ? ' If it stutters, lower Settings › Quality.' : '')
+    : url ? "Scan this with the tablet's camera, or type the address into its browser. Both must be on the same Wi-Fi, or join the tablet to this phone's hotspot."
+    : 'Connect this phone to Wi-Fi, or turn on its hotspot. This panel will continue by itself.';
+}
+window.__castClients = n => {
+  const was = castLive; setCastLive(n > 0);
+  if (n > 0) castAll();
+  if (n > 0 && !was) { if (castPanelOpen) openCast(false); toast('Connected · this phone is now the touchpad'); buzz(25); }
+  else if (!n && was) { screenFps = 0; toast('The other screen disconnected'); }
+  castRefresh();
+};
+window.__castMessage = text => {
+  let m; try { m = JSON.parse(text); } catch (e) { return; }
+  if (m.t === 'size' && m.w > 50 && m.h > 50) screenAspect = Math.max(0.3, Math.min(3.4, m.w / m.h));
+  if (m.t === 'fps') { screenFps = Math.round(+m.v) || 0; castRefresh(); }
+};
+
+// Tablet: receive and apply.
+const remoteAU = [0, 0, 0, 0, 0, 0]; let remoteAt = 0, ws = null, wsAt = 0, frames = 0, framesAt = performance.now(), noteTimer = 0;
+function remoteAudio() {
+  const fresh = S.music && performance.now() - remoteAt < 400;
+  ['bass', 'lowmid', 'mid', 'high', 'vol', 'beat'].forEach((k, i) => { AU[k] = fresh ? remoteAU[i] : AU[k] * 0.9; });
+}
+function countFrame() {
+  frames++; const now = performance.now();
+  if (now - framesAt > 2000) { if (ws && ws.readyState === 1) ws.send(JSON.stringify({ t: 'fps', v: frames * 1000 / (now - framesAt) })); frames = 0; framesAt = now; }
+}
+function applyRemote(n) {
+  const q = S.quality, topo = ['obstacles', 'topoMode', 'topoDensity', 'topoJitter'].some(k => S[k] !== n[k]);
+  for (const k in DEF) if (typeof n[k] === typeof DEF[k]) S[k] = n[k];
+  if (S.quality !== q) initGrids(); else if (topo) updateTopo();
+}
+function remotePointer([id, kind, u, v, pm]) {
+  const key = 'r' + id;
+  if (kind === 2) { const p = pointers.get(key); if (p) { if (p.path.length || p.fresh) p.gone = true; else pointers.delete(key); } return; }
+  const x = u * W, y = v * H;
+  let p = pointers.get(key);
+  if (kind === 0 || !p) {
+    p = { x, y, px: x, py: y, path: [], pmod: pm, travel: 0, fcolor: FINGER_COLORS[fingerSeq % FINGER_COLORS.length], hueOff: (fingerSeq * 0.17) % 1, fresh: true };
+    fingerSeq++; pointers.set(key, p); return;
+  }
+  p.path.push({ x, y }); p.x = x; p.y = y; p.pmod = pm;
+}
+function remoteCommand(m) {
+  switch (m.c) {
+    case 'clear': clearAll(); break;
+    case 'fade': fadeOut(); break;
+    case 'pause': paused = !!m.v; break;
+    case 'reroll': topoJitter = {}; updateTopo(); break;
+    case 'restore': if (photoImg) applyPhoto(); break;
+    case 'photo':
+      if (m.id === photoId || typeof m.v !== 'string' || !m.v.startsWith('data:image/')) break;
+      { const img = new Image(); img.onload = () => { photoImg = img; photoId = m.id; applyPhoto(); }; img.src = m.v; } break;
+    case 'snap': render(); canvas.toBlob(b => fetch('/snap?k=' + encodeURIComponent(m.v), { method: 'POST', body: b }).catch(() => {}), 'image/png'); break;
+  }
+}
+function connectPhone() {
+  const s = ws = new WebSocket('ws://' + location.host + '/ws'); wsAt = performance.now();
+  s.onopen = () => { sendSize(); dispNote('Connected. Swipe on the phone'); };
+  s.onmessage = e => {
+    wsAt = performance.now(); const m = JSON.parse(e.data);
+    if (m.t === 'f') {
+      if (m.p) m.p.forEach(remotePointer);
+      if (m.g) { grav.x = m.g[0]; grav.y = m.g[1]; }
+      if (m.a) { m.a.forEach((v, i) => remoteAU[i] = v); remoteAt = wsAt; }
+    } else if (m.t === 's') applyRemote(m.s);
+    else if (m.t === 'h') { [emUV.x, emUV.y] = m.e; [tgUV.x, tgUV.y] = m.g; remoteDrag = m.d; }
+    else if (m.t === 'c') remoteCommand(m);
+  };
+  s.onclose = () => {
+    if (s !== ws) return;
+    for (const k of [...pointers.keys()]) if (String(k)[0] === 'r') pointers.delete(k);
+    remoteDrag = false; dispNote('Waiting for the phone…', true); setTimeout(connectPhone, 1000);
+  };
+}
+function sendSize() { if (ws && ws.readyState === 1) ws.send(JSON.stringify({ t: 'size', w: innerWidth, h: innerHeight })); }
+const isFull = () => !!(document.fullscreenElement || document.webkitFullscreenElement) || navigator.standalone || matchMedia('(display-mode: standalone)').matches;
+function dispNote(text, stay) {
+  const n = $('dispNote'), root = document.documentElement; $('dispText').textContent = text; n.classList.remove('gone');
+  $('dispFull').classList.toggle('hidden', isFull() || !(root.requestFullscreen || root.webkitRequestFullscreen));
+  clearTimeout(noteTimer); if (!stay) noteTimer = setTimeout(() => n.classList.add('gone'), 7000);
+}
+function startSecondScreen() {
+  if (DISPLAY) {
+    connectPhone();
+    setInterval(() => { if (ws.readyState < 2 && performance.now() - wsAt > 8000) { const old = ws, done = old.onclose; old.onclose = old.onmessage = null; old.close(); done(); } }, 2000);
+    window.addEventListener('resize', () => setTimeout(sendSize, 200));
+    $('dispFull').onclick = () => { const r = document.documentElement; (r.requestFullscreen || r.webkitRequestFullscreen).call(r); $('dispNote').classList.add('gone'); };
+    canvas.addEventListener('pointerdown', () => { if (!isFull() && $('dispNote').classList.contains('gone')) dispNote('Water Wakes'); });
+    return;
+  }
+  if (!CAST) return;
+  $('btnCast').classList.remove('hidden');
+  $('btnCast').onclick = () => openCast(true);
+  $('castClose').onclick = () => openCast(false);
+  $('castStop').onclick = () => { CAST.stop(); setCastLive(false); openCast(false); toast('Second screen off'); };
+  $('castSide').checked = castSide;
+  $('castSide').onchange = e => { castSide = e.target.checked; lastTilt = ''; try { localStorage.setItem('ww-side', castSide ? '1' : '0'); } catch (_) {} };
+  $('scrim').addEventListener('pointerdown', () => { if (castPanelOpen) openCast(false); });
+  setInterval(castRefresh, 1500);
+  if (CAST.running() && CAST.clients() > 0) window.__castClients(CAST.clients());   // the page reloaded while connected
+}
+
 /* ---------------- Start ---------------- */
 document.addEventListener('visibilitychange', () => { if (!document.hidden) poke(); });
 let resizeT = 0;
@@ -1360,7 +1650,8 @@ window.addEventListener('resize', () => { clearTimeout(resizeT); resizeT = setTi
 syncAll(); refreshChips();
 initGrids();
 poke();
-if (S.music) audioStart();
+if (S.music && !DISPLAY) audioStart();
+startSecondScreen();
 setTimeout(() => $('hint').style.opacity = 0, 4500);
 // Window for automated tests only.
 function probe() {

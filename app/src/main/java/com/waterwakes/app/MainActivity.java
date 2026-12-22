@@ -40,6 +40,7 @@ public class MainActivity extends Activity {
     private static final int TAKE_PHOTO = 1002;
     private WebView web;
     private AudioBridge audio;
+    private CastBridge cast;
     private ValueCallback<Uri[]> fileCallback;
     private Uri cameraUri;
 
@@ -68,6 +69,8 @@ public class MainActivity extends Activity {
         web.addJavascriptInterface(new NativeBridge(), "WakesNative");
         audio = new AudioBridge(this, web);
         web.addJavascriptInterface(audio, "WakesAudio");
+        cast = new CastBridge(this, web, this::saveImage);
+        web.addJavascriptInterface(cast, "WakesCast");
         web.setWebViewClient(new WebViewClient() {
             @Override
             public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
@@ -152,44 +155,50 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public String finish() {
-            try {
-                String where;
-                if (Build.VERSION.SDK_INT >= 29) {
-                    ContentValues v = new ContentValues();
-                    v.put(MediaStore.Images.Media.DISPLAY_NAME, name);
-                    v.put(MediaStore.Images.Media.MIME_TYPE, mime);
-                    v.put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/Water Wakes");
-                    ContentResolver cr = getContentResolver();
-                    Uri uri = cr.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, v);
-                    if (uri == null) return "";
-                    try (OutputStream out = cr.openOutputStream(uri); InputStream in = new FileInputStream(temp)) {
-                        copy(in, out);
-                    }
-                    where = "Pictures/Water Wakes";
-                } else {
-                    File dir = getExternalFilesDir(Environment.DIRECTORY_PICTURES);
-                    if (dir == null) return "";
-                    dir.mkdirs();
-                    File dest = new File(dir, name);
-                    try (OutputStream out = new FileOutputStream(dest); InputStream in = new FileInputStream(temp)) {
-                        copy(in, out);
-                    }
-                    where = dest.getAbsolutePath();
-                }
-                temp.delete();
-                final String msg = "Saved to " + where;
-                runOnUiThread(() -> Toast.makeText(MainActivity.this, msg, Toast.LENGTH_SHORT).show());
-                return where;
-            } catch (Exception e) {
-                return "";
-            }
+            String where = saveImage(temp, name, mime);
+            if (!where.isEmpty()) temp.delete();
+            return where;
         }
+    }
 
-        private void copy(InputStream in, OutputStream out) throws java.io.IOException {
-            byte[] buf = new byte[1 << 16];
-            int n;
-            while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+    /** Copies a picture into the gallery (Pictures/Water Wakes). Returns where it went, or "" if that failed. */
+    private String saveImage(File file, String name, String mime) {
+        try {
+            String where;
+            if (Build.VERSION.SDK_INT >= 29) {
+                ContentValues v = new ContentValues();
+                v.put(MediaStore.Images.Media.DISPLAY_NAME, name);
+                v.put(MediaStore.Images.Media.MIME_TYPE, mime);
+                v.put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/Water Wakes");
+                ContentResolver cr = getContentResolver();
+                Uri uri = cr.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, v);
+                if (uri == null) return "";
+                try (OutputStream out = cr.openOutputStream(uri); InputStream in = new FileInputStream(file)) {
+                    copy(in, out);
+                }
+                where = "Pictures/Water Wakes";
+            } else {
+                File dir = getExternalFilesDir(Environment.DIRECTORY_PICTURES);
+                if (dir == null) return "";
+                dir.mkdirs();
+                File dest = new File(dir, name);
+                try (OutputStream out = new FileOutputStream(dest); InputStream in = new FileInputStream(file)) {
+                    copy(in, out);
+                }
+                where = dest.getAbsolutePath();
+            }
+            final String msg = "Saved to " + where;
+            runOnUiThread(() -> Toast.makeText(MainActivity.this, msg, Toast.LENGTH_SHORT).show());
+            return where;
+        } catch (Exception e) {
+            return "";
         }
+    }
+
+    private static void copy(InputStream in, OutputStream out) throws java.io.IOException {
+        byte[] buf = new byte[1 << 16];
+        int n;
+        while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
     }
 
     /** On Android 10+ the camera writes the full photo into Pictures/Water Wakes; older phones get the camera's preview image. */
@@ -278,6 +287,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onDestroy() {
         if (audio != null) audio.stop();
+        if (cast != null) cast.stop();
         if (web != null) web.destroy();
         super.onDestroy();
     }
