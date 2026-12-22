@@ -14,6 +14,22 @@ android {
         versionName '1.8'
     }
 
+    // Two apps from the same code: Water Wakes (one screen) and Water Wakes 2sc (can also show the fluid on a tablet).
+    // They have different ids, so both can be installed side by side.
+    flavorDimensions += 'screens'
+    productFlavors {
+        single {
+            dimension 'screens'
+            manifestPlaceholders = [appLabel: 'Water Wakes']
+        }
+        twosc {
+            dimension 'screens'
+            applicationIdSuffix '.twosc'
+            versionNameSuffix '-2sc'
+            manifestPlaceholders = [appLabel: 'Water Wakes 2sc']
+        }
+    }
+
     // A fixed key so each new build installs over the previous one.
     signingConfigs {
         release {

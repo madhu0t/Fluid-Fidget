@@ -69,8 +69,10 @@ public class MainActivity extends Activity {
         web.addJavascriptInterface(new NativeBridge(), "WakesNative");
         audio = new AudioBridge(this, web);
         web.addJavascriptInterface(audio, "WakesAudio");
-        cast = new CastBridge(this, web, this::saveImage);
-        web.addJavascriptInterface(cast, "WakesCast");
+        if (getPackageName().endsWith(".twosc")) {   // the second screen exists only in the 2sc app
+            cast = new CastBridge(this, web, this::saveImage);
+            web.addJavascriptInterface(cast, "WakesCast");
+        }
         web.setWebViewClient(new WebViewClient() {
             @Override
             public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {

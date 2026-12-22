@@ -23,20 +23,24 @@ jobs:
         with:
           gradle-version: '8.11.1'
 
-      - name: Build the APK
+      - name: Build both APKs
         run: gradle assembleRelease --no-daemon --stacktrace
 
       - name: Rename
-        run: cp app/build/outputs/apk/release/app-release.apk Fluid-Fidget.apk
+        run: |
+          cp app/build/outputs/apk/single/release/app-single-release.apk Fluid-Fidget.apk
+          cp app/build/outputs/apk/twosc/release/app-twosc-release.apk Fluid-Fidget-2sc.apk
 
       - uses: actions/upload-artifact@v4
         with:
           name: Fluid-Fidget-apk
-          path: Fluid-Fidget.apk
+          path: Fluid-Fidget*.apk
 
       - name: Publish as a Release (easy download on your phone)
         uses: softprops/action-gh-release@v2
         with:
           tag_name: build-${{ github.run_number }}
           name: Water Wakes build ${{ github.run_number }}
-          files: Fluid-Fidget.apk
+          files: |
+            Fluid-Fidget.apk
+            Fluid-Fidget-2sc.apk

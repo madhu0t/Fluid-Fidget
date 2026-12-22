@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Only the 2sc app opens a connection: it serves the fluid page to a tablet on the same Wi-Fi. -->
+    <uses-permission android:name="android.permission.INTERNET" />
+</manifest>

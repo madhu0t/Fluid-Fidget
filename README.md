@@ -15,12 +15,12 @@ the GPU solves the Navier–Stokes equations in real time (WebGL2).
 - Focus mode: hide every control; two-finger double-tap or Back brings them back
 - Music: phone audio or microphone drives the fountain, swirl, speed, jitter, colours and more; equations can use bass, mid, high, beat
 - Save a picture to Pictures › Water Wakes
-- Second screen: show the fluid on a tablet (iPad included) and use the phone as its touchpad
+- Second screen (2sc app only): show the fluid on a tablet (iPad included) and use the phone as its touchpad
 - Settings are remembered
 
-## Second screen
+## Second screen (Water Wakes 2sc)
 
-Tap the screen button, then scan the QR code with the tablet (or type the address into its browser). The phone serves the
+Fluid-Fidget-2sc.apk is a separate app that installs next to the one-screen version. Tap the screen button, then scan the QR code with the tablet (or type the address into its browser). The phone serves the
 page itself, so nothing is installed on the tablet and no internet is needed: both devices only have to be on the same
 Wi-Fi, or the tablet can join the phone's hotspot. The tablet runs the simulation; the phone sends finger positions,
 tilt, music levels and settings. It needs WebGL2 (iPadOS 15 or newer). Anyone on the same network can open the address
@@ -28,7 +28,10 @@ while it is on.
 
 ## Build
 
-Every push to `main` makes GitHub Actions build the APK and publish it under **Releases** (Fluid-Fidget.apk).
+Every push to `main` makes GitHub Actions build two APKs and publish them under **Releases**:
+
+- `Fluid-Fidget.apk`: Water Wakes, one screen
+- `Fluid-Fidget-2sc.apk`: Water Wakes 2sc, with the second screen
 
 ## Credits
 
