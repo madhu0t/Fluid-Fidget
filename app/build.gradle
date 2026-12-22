@@ -10,8 +10,8 @@ android {
         applicationId 'com.waterwakes.app'
         minSdk 26
         targetSdk 34
-        versionCode 11
-        versionName '2.0'
+        versionCode 12
+        versionName '2.1'
     }
 
     // Two apps from the same code: Water Wakes (one screen) and Water Wakes 2sc (can also show the fluid on a tablet).

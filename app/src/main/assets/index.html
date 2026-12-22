@@ -146,6 +146,7 @@
 </head>
 <body>
 <canvas id="sim"></canvas>
+<canvas id="guide" style="position:fixed;inset:0;width:100vw;height:100vh;pointer-events:none;display:none;z-index:1"></canvas>
 <canvas id="pad"></canvas>
 <div id="dispNote"><span id="dispText">Connecting to the phone…</span><button id="dispFull">Full screen</button></div>
 <div id="castPanel">
@@ -817,6 +818,9 @@ function stepStrokes() {
     if (++q.i > N) { p.gone = true; strokes.splice(k, 1); }
   }
 }
+// Nothing playing for a second: the fountain goes back to its own rhythm instead of stopping.
+var quiet = true; let loudAt = -1e9;
+function trackQuiet() { const now = performance.now(); if (AU.vol > 0.03) loudAt = now; quiet = now - loudAt > 1000; }
 function mod(key) {
   if (!S.music) return 0;
   const b = S['m_' + key + '_band'];
@@ -996,6 +1000,26 @@ function pathPoint(who, t) {
   const [cx, hw] = pathBox(S[who + 'CX'], S[who + 'W']), [cy, hh] = pathBox(S[who + 'CY'], S[who + 'H']);
   return [cx + hw * evalEq(d[1], t, 0, p, s), cy + hh * evalEq(d[2], t, 0, p, s)];
 }
+function tracePath(who, c, map) {
+  const custom = S[who + 'Path'] === 'custom', T = custom ? Math.max(14, S[who + 'Loop']) : S[who + 'Loop'], N = 240;   // equations in t may take longer than one loop
+  c.beginPath(); for (let i = 0; i <= N; i++) { const q = pathPoint(who, simTime + i / N * T), m = map(q[0], q[1]); c.lineTo(m[0], m[1]); } c.stroke();
+}
+// The whole loop is outlined on the screen for a few seconds whenever it is switched on or changed.
+let guideUntil = 0, guideOn = false;
+const PATH_KEYS = ['Auto', 'Path', 'W', 'H', 'CX', 'CY', 'Loop', 'Ease', 'EqX', 'EqY'].flatMap(k => ['em' + k, 'tg' + k]).concat('emitter');
+const showGuide = () => { guideUntil = performance.now() + 6000; };
+function drawGuide() {
+  if (sheetOpen && guideUntil > performance.now()) showGuide();   // the countdown starts once the settings are closed
+  const left = guideUntil - performance.now(), on = left > 0 && S.emitter && (S.emAuto || S.tgAuto), g = document.getElementById('guide');
+  if (!on) { if (guideOn) { guideOn = false; g.style.display = 'none'; } return; }
+  guideOn = true; g.style.display = 'block'; g.style.opacity = Math.min(1, left / 1200);
+  if (g.width !== innerWidth || g.height !== innerHeight) { g.width = innerWidth; g.height = innerHeight; }
+  const c = g.getContext('2d'); c.clearRect(0, 0, g.width, g.height); c.lineWidth = 3; c.setLineDash([10, 8]);
+  const map = (u, v) => [u * g.width, (1 - v) * g.height];
+  for (const [who, col] of [['em', '#1aff66'], ['tg', '#ff4059']]) if (S[who + 'Auto']) {
+    c.strokeStyle = c.fillStyle = col; tracePath(who, c, map); const m = map(...pathPoint(who, simTime)); c.beginPath(); c.arc(m[0], m[1], 8, 0, 7); c.fill();
+  }
+}
 function pathToCustom(who) {
   const d = PATHS[S[who + 'Path']]; if (!d) return;
   const n = v => String(+v.toFixed(3)), [cx, hw] = pathBox(S[who + 'CX'], S[who + 'W']), [cy, hh] = pathBox(S[who + 'CY'], S[who + 'H']);
@@ -1031,7 +1055,7 @@ function runEmitter(dt) {
   if (S.emAuto) [emUV.x, emUV.y] = pathPoint('em', simTime);
   if (S.tgAuto) [tgUV.x, tgUV.y] = pathPoint('tg', simTime);
   let fm = waveValue(simTime);
-  if (routed('pulse')) { const a = S.m_pulse_amt; fm = fm * (1 - a) + AU[S.m_pulse_band] * a; } // fountain follows the music
+  if (routed('pulse')) { const a = S.m_pulse_amt; if (!quiet) fm = Math.max(0.08, fm * (1 - a) + AU[S.m_pulse_band] * a); } // fountain follows the music
   if (Math.abs(fm) < 0.001) return;
   stepJitter();
   const ej = mod('emJit') * 0.12, tj = mod('tgJit') * 0.2;
@@ -1106,11 +1130,12 @@ function render() {
 
 let paused = false;
 function frame() {
-  if (castLive) { updateAudio(); if (sheetOpen) drawPaths(); padFrame(); requestAnimationFrame(frame); return; }
+  if (castLive) { updateAudio(); trackQuiet(); if (sheetOpen) drawPaths(); padFrame(); requestAnimationFrame(frame); return; }
   if (DISPLAY) countFrame();
-  updateAudio();
+  updateAudio(); if (!DISPLAY) trackQuiet();
   if (sheetOpen) drawPaths();
   stepStrokes();
+  drawGuide();
   applyPointers();
   if (!paused) step();
   render();
@@ -1324,8 +1349,13 @@ function smallButton(text, fn) {
 }
 // Path picker for the fountain's source ('em') or aim ('tg').
 function pathControls(box, who, label) {
-  select(box, who + 'Path', label + ' path', [...Object.entries(PATHS).map(([k, v]) => [k, v[0]]), ['custom', 'Custom equations']]);
-  const eq = document.createElement('div'); eq.className = 'note'; eq.style.cssText = 'margin-top:-4px;font-family:ui-monospace,monospace;word-break:break-word'; box.appendChild(eq);
+  const row = document.createElement('div'), ak = who + 'Auto', pk = who + 'Path'; row.className = 'row';
+  row.innerHTML = `<label><span>${label} path</span></label><select>${[['still', 'Still (drag it by hand)'], ...Object.entries(PATHS).map(([k, v]) => [k, v[0]]), ['custom', 'Custom equations']].map(([v, t]) => `<option value="${v}">${t}</option>`).join('')}</select>`;
+  const pick = row.querySelector('select'); binders[ak] = () => { pick.value = S[ak] ? S[pk] : 'still'; };
+  pick.addEventListener('change', () => { S[ak] = pick.value !== 'still'; if (S[ak]) S[pk] = pick.value; more.open = pick.value === 'custom'; changed(pk); });
+  box.appendChild(row); const outer = box;
+  const more = document.createElement('details'); more.innerHTML = `<summary>${label} path: size, speed, easing</summary>`; box = document.createElement('div'); box.className = 'sec'; more.appendChild(box);
+  const eq = document.createElement('div'); eq.className = 'note'; eq.style.cssText = 'margin-top:-4px;font-family:ui-monospace,monospace;word-break:break-word'; outer.appendChild(eq);
   slider(box, who + 'Loop', 'Loop time', 0.5, 30, 0.5, v => v.toFixed(1) + ' s', 'At normal speed. The Fluid speed slider also changes it.');
   seg(box, who + 'Ease', 'Ease in every loop', [[0, 'Steady'], [1, 'In'], [2, 'Out'], [3, 'In & out']]);
   const ready = document.createElement('div'); ready.className = 'sub'; box.appendChild(ready);
@@ -1337,8 +1367,9 @@ function pathControls(box, who, label) {
   textIn(own, who + 'EqX', label + ' X'); textIn(own, who + 'EqY', label + ' Y');
   const tip = document.createElement('div'); tip.className = 'note'; tip.style.marginTop = '0';
   tip.textContent = '0 is left or bottom, 1 is right or top. Use t (time), p (0 to 1 every loop), s (0 to 1 and back every loop). Loop time and easing apply to p and s.'; own.appendChild(tip);
-  return () => { const d = PATHS[S[who + 'Path']]; ready.classList.toggle('hidden', !d); own.classList.toggle('hidden', !!d); eq.classList.toggle('hidden', !d);
+  const show = () => { const on = S[ak], d = PATHS[S[pk]]; more.classList.toggle('hidden', !on); ready.classList.toggle('hidden', !d); own.classList.toggle('hidden', !!d); eq.classList.toggle('hidden', !on || !d);
     if (d) eq.textContent = ('x = ' + d[1] + '\ny = ' + d[2]).replace(/Math\./g, '').replace(/PI/g, 'π'); eq.style.whiteSpace = 'pre-line'; };
+  return { show, more };
 }
 // Switch to a complete set of settings (built-in or saved preset).
 function useSettings(next) {
@@ -1405,8 +1436,12 @@ toggle(sec, 'photoKeep', 'Photo never fades', 'When a photo is the dye, it stays
 
 // Fountain
 sec = section('Fountain (emitter)');
-toggle(sec, 'emitter', 'Fountain on', 'Drag the green ring (source) and red cross (aim) to place it.');
+toggle(sec, 'emitter', 'Fountain on', 'Pick a path for the source or the aim, or drag the green ring (source) and red cross (aim) by hand.');
 const emSub = document.createElement('div'); emSub.className = 'sub'; sec.appendChild(emSub);
+const emPathUi = pathControls(emSub, 'em', 'Source'), tgPathUi = pathControls(emSub, 'tg', 'Aim');
+const pathView = document.createElement('canvas'); pathView.style.cssText = 'align-self:center;border:1px solid var(--line);border-radius:10px;background:#0b1018'; emSub.appendChild(pathView);
+const pathNote = document.createElement('div'); pathNote.className = 'note'; pathNote.style.marginTop = '0'; pathNote.textContent = 'Green: source. Red: aim. The frame is the screen.'; emSub.appendChild(pathNote);
+emSub.append(emPathUi.more, tgPathUi.more);
 select(emSub, 'emType', 'Shape', [[0, 'Point'], [1, 'Ring'], [3, 'Disc'], [2, 'Bar']]);
 slider(emSub, 'emSize', 'Size', 0, 1, 0.01, 2);
 select(emSub, 'wave', 'Rhythm', [[0, 'Constant'], [1, 'Sine'], [2, 'Strobe'], [3, 'Bounce'], [4, 'Heartbeat'], [5, 'Custom equation']]);
@@ -1416,14 +1451,6 @@ slider(emSub, 'emForce', 'Jet force', 10, 1000, 1, 0);
 seg(emSub, 'emColorMode', 'Jet colour', [['rainbow', 'Rainbow'], ['brush', 'As brush'], ['pulse', 'Per pulse'], ['single', 'Pick']]);
 colorIn(emSub, 'emColor', 'Picked jet colour');
 toggle(emSub, 'showHandles', 'Show handles');
-toggle(emSub, 'emAuto', 'Auto-move source');
-const emEq = document.createElement('div'); emEq.className = 'sub'; emSub.appendChild(emEq);
-const emPathUi = pathControls(emEq, 'em', 'Source');
-toggle(emSub, 'tgAuto', 'Auto-move aim');
-const tgEq = document.createElement('div'); tgEq.className = 'sub'; emSub.appendChild(tgEq);
-const tgPathUi = pathControls(tgEq, 'tg', 'Aim');
-const pathView = document.createElement('canvas'); pathView.style.cssText = 'align-self:center;border:1px solid var(--line);border-radius:10px;background:#0b1018'; emSub.appendChild(pathView);
-const pathNote = document.createElement('div'); pathNote.className = 'note'; pathNote.style.marginTop = '0'; pathNote.textContent = 'Green: source. Red: aim. The frame is the screen.'; emSub.appendChild(pathNote);
 function drawPaths() {
   if (!S.emitter || !(S.emAuto || S.tgAuto)) return;
   const asp = castLive ? screenAspect() : innerWidth / innerHeight, k = 150 / Math.max(asp, 1), w = Math.round(k * asp), h = Math.round(k), c = pathView.getContext('2d');
@@ -1431,9 +1458,7 @@ function drawPaths() {
   c.setTransform(2, 0, 0, 2, 0, 0); c.clearRect(0, 0, w, h);
   for (const [who, on, col] of [['em', S.emAuto, '#1aff66'], ['tg', S.tgAuto, '#ff4059']]) {
     if (!on) continue;
-    c.strokeStyle = c.fillStyle = col; c.lineWidth = 1.5; c.globalAlpha = 0.6; c.beginPath();
-    for (let i = 0; i <= 160; i++) { const q = pathPoint(who, simTime + i / 160 * S[who + 'Loop']); c.lineTo(q[0] * w, (1 - q[1]) * h); }
-    c.stroke(); c.globalAlpha = 1; const q = pathPoint(who, simTime); c.beginPath(); c.arc(q[0] * w, (1 - q[1]) * h, 4, 0, 7); c.fill();
+    c.strokeStyle = c.fillStyle = col; c.lineWidth = 1.5; c.globalAlpha = 0.6; tracePath(who, c, (u, v) => [u * w, (1 - v) * h]); c.globalAlpha = 1; const q = pathPoint(who, simTime); c.beginPath(); c.arc(q[0] * w, (1 - q[1]) * h, 4, 0, 7); c.fill();
   }
 }
 
@@ -1523,9 +1548,7 @@ function visibility() {
   pSub.classList.toggle('hidden', !S.usePressure);
   emSub.classList.toggle('hidden', !S.emitter);
   waveEqRow.classList.toggle('hidden', +S.wave !== 5);
-  emEq.classList.toggle('hidden', !S.emAuto);
-  tgEq.classList.toggle('hidden', !S.tgAuto);
-  emPathUi(); tgPathUi();
+  emPathUi.show(); tgPathUi.show();
   pathView.classList.toggle('hidden', !S.emAuto && !S.tgAuto); pathNote.classList.toggle('hidden', !S.emAuto && !S.tgAuto);
   splashRow.classList.toggle('hidden', !S.splash);
   obSub.classList.toggle('hidden', !S.obstacles);
@@ -1540,6 +1563,7 @@ function syncAll() { for (const k in binders) binders[k](); visibility(); applyU
 function changed(key) {
   persist(); syncAll(); refreshChips();
   if (key === 'quality') { initGrids(); }
+  if (PATH_KEYS.includes(key)) showGuide();
   if (key === 'spread' && S.spread !== 'all' && !S.splash) { S.splash = true; syncAll(); }
   if (key === 'music' || key === 'musicSrc') { audioStop(); if (S.music) audioStart(); }
   if (key === 'obstacles' || key.startsWith('topo')) updateTopo();
@@ -1699,7 +1723,7 @@ function padFrame() {
   // One clock for all screens keeps rainbow colours and the fountain's rhythm in step.
   if (!paused) simTime += S.dt * (1 + mod('speed') * 2) * 60 * Math.min(0.1, (now - clockAt) / 1000);
   clockAt = now;
-  if (now - clockSent > 500) { clockSent = now; m.c = +simTime.toFixed(3); }
+  if (now - clockSent > 500) { clockSent = now; m.c = +simTime.toFixed(3); m.q = quiet; }
   if (m.p || m.g || m.a || m.c !== undefined) castSend(m);
   drawPad();
 }
@@ -1721,6 +1745,11 @@ function drawPad() {
   for (const p of padDots) { c.globalAlpha = p[2] * 0.5; c.beginPath(); c.arc(p[0], p[1], 4 + 12 * p[2], 0, 7); c.fill(); }
   c.globalAlpha = 1;
   if (S.emitter && S.showHandles && !focusMode) {
+    c.lineWidth = 2;
+    for (const [who, col] of [['em', '#1aff66'], ['tg', '#ff4059']]) if (S[who + 'Auto']) {
+      c.strokeStyle = c.fillStyle = col; c.globalAlpha = 0.45; tracePath(who, c, padXY); c.globalAlpha = 1;
+      const q = padXY(...pathPoint(who, simTime)); c.beginPath(); c.arc(q[0], q[1], 7, 0, 7); c.fill();
+    }
     c.lineWidth = 3;
     if (!S.emAuto) { const q = padXY(emUV.x, emUV.y); c.strokeStyle = '#1aff66'; c.beginPath(); c.arc(q[0], q[1], 13, 0, 7); c.stroke(); }
     if (!S.tgAuto) { const q = padXY(tgUV.x, tgUV.y); c.strokeStyle = '#ff4059'; c.beginPath(); c.moveTo(q[0] - 12, q[1]); c.lineTo(q[0] + 12, q[1]); c.moveTo(q[0], q[1] - 12); c.lineTo(q[0], q[1] + 12); c.stroke(); }
@@ -1830,6 +1859,7 @@ function countFrame() {
 function applyRemote(n, seed) {
   const q = S.quality, topo = ['obstacles', 'topoMode', 'topoDensity', 'topoJitter'].some(k => S[k] !== n[k]) || seed !== topoSeed;
   if (Number.isFinite(seed)) topoSeed = seed;
+  if (PATH_KEYS.some(k => S[k] !== n[k])) showGuide();
   for (const k in DEF) if (typeof n[k] === typeof DEF[k]) S[k] = n[k];
   if (S.quality !== q) initGrids(); else if (topo) updateTopo();
 }
@@ -1865,6 +1895,7 @@ function connectPhone() {
     wsAt = performance.now(); const m = JSON.parse(e.data);
     if (m.t === 'f') {
       if (m.c !== undefined && Math.abs(m.c - simTime) > 0.1) simTime = m.c;
+      if (m.q !== undefined) quiet = m.q;
       if (m.p) m.p.forEach(remotePointer);
       if (m.g) { grav.x = m.g[0]; grav.y = m.g[1]; }
       if (m.a) { m.a.forEach((v, i) => remoteAU[i] = v); remoteAt = wsAt; }
