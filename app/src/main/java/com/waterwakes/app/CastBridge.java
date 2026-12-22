@@ -48,10 +48,13 @@ class CastBridge implements CastServer.Host {
     public boolean running() { return server.running(); }
 
     @JavascriptInterface
-    public int clients() { return server.clientCount(); }
+    public String clients() { return server.clientIds(); }
 
     @JavascriptInterface
     public void send(String json) { server.send(json); }
+
+    @JavascriptInterface
+    public void sendTo(int id, String json) { server.sendTo(id, json); }
 
     /** Allows the tablet to post one picture back; returns the one-time key it must use. */
     @JavascriptInterface
@@ -62,8 +65,8 @@ class CastBridge implements CastServer.Host {
     }
 
     @Override public InputStream asset(String name) throws IOException { return activity.getAssets().open(name); }
-    @Override public void onClients(int count) { js("window.__castClients && window.__castClients(" + count + ")"); }
-    @Override public void onMessage(String text) { js("window.__castMessage && window.__castMessage(" + JSONObject.quote(text) + ")"); }
+    @Override public void onClients(String ids) { js("window.__castClients && window.__castClients(" + ids + ")"); }
+    @Override public void onMessage(int id, String text) { js("window.__castMessage && window.__castMessage(" + id + "," + JSONObject.quote(text) + ")"); }
 
     @Override
     public void onPicture(InputStream body, String name) throws IOException {

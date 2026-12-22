@@ -28,13 +28,13 @@ import java.util.concurrent.TimeUnit;
 class CastServer {
     interface Host {
         InputStream asset(String name) throws IOException;
-        void onClients(int count);
-        void onMessage(String text);
+        void onClients(String ids);              // for example "[1,4]"
+        void onMessage(int id, String text);
         void onPicture(InputStream body, String name) throws IOException;
     }
 
     static final int FIRST_PORT = 8787;
-    private static final int MAX_CLIENTS = 4, MAX_QUEUE = 1500, MAX_CLIENT_FRAME = 4096;
+    private static final int MAX_CLIENTS = 20, MAX_QUEUE = 1500, MAX_CLIENT_FRAME = 4096;
     private static final long MAX_PICTURE = 60L * 1024 * 1024;
     private static final byte[] KEEPALIVE = "{\"t\":\"k\"}".getBytes(StandardCharsets.UTF_8);
 
@@ -48,7 +48,11 @@ class CastServer {
 
     boolean running() { ServerSocket s = server; return s != null && !s.isClosed(); }
     int port() { ServerSocket s = server; return s == null ? 0 : s.getLocalPort(); }
-    int clientCount() { return clients.size(); }
+    String clientIds() {
+        java.util.TreeSet<Integer> ids = new java.util.TreeSet<>();
+        for (Client c : clients) ids.add(c.id);
+        return ids.toString().replace(" ", "");
+    }
 
     synchronized void start() throws IOException {
         if (running()) return;
@@ -76,6 +80,11 @@ class CastServer {
     void send(String text) {
         byte[] b = text.getBytes(StandardCharsets.UTF_8);
         for (Client c : clients) c.offer(b);
+    }
+
+    void sendTo(int id, String text) {
+        byte[] b = text.getBytes(StandardCharsets.UTF_8);
+        for (Client c : clients) if (c.id == id) c.offer(b);
     }
 
     synchronized void expectPicture(String key, String name) {
@@ -154,12 +163,15 @@ class CastServer {
         clients.add(c);
         if (!running()) { clients.remove(c); return; }
         thread("cast-writer", c::writeLoop);
-        host.onClients(clients.size());
+        host.onClients(clientIds());
         try { c.readLoop(in); }
-        finally { clients.remove(c); c.close(); host.onClients(clients.size()); }
+        finally { clients.remove(c); c.close(); host.onClients(clientIds()); }
     }
 
+    private final java.util.concurrent.atomic.AtomicInteger nextId = new java.util.concurrent.atomic.AtomicInteger();
+
     private class Client {
+        final int id = nextId.incrementAndGet();
         final Socket socket; final OutputStream out;
         final LinkedBlockingQueue<byte[]> queue = new LinkedBlockingQueue<>();
         volatile boolean open = true;
@@ -199,7 +211,7 @@ class CastServer {
                 byte[] mask = readFully(in, 4), data = readFully(in, len);
                 for (int i = 0; i < len; i++) data[i] ^= mask[i & 3];
                 if (op == 8) return;
-                if (op == 1) host.onMessage(new String(data, StandardCharsets.UTF_8));
+                if (op == 1) host.onMessage(id, new String(data, StandardCharsets.UTF_8));
             }
         }
     }

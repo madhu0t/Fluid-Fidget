@@ -119,6 +119,11 @@
   #castPanel h2 { margin:0; font-size:17px; }
   #castQr { align-self:center; background:#fff; border-radius:12px; padding:10px; line-height:0; }
   #castQr svg { width:190px; height:190px; }
+  body.casting #castQr svg { width:120px; height:120px; }
+  #castList { display:flex; flex-direction:column; gap:8px; max-height:34vh; overflow-y:auto; flex:none; }
+  #castList button { display:flex; justify-content:space-between; gap:10px; text-align:left; background:#0b1018; color:var(--text); border:1px solid var(--line); border-radius:12px; padding:11px 13px; font-size:14px; }
+  #castList button.sel { border-color:var(--accent); background:#12303a; }
+  #castList small { color:var(--dim); font-size:12px; white-space:nowrap; font-variant-numeric:tabular-nums; }
   #castUrl { text-align:center; font-family:ui-monospace, monospace; font-size:15px; color:var(--accent); user-select:text; -webkit-user-select:text; }
   #castPanel .btns { display:flex; gap:10px; }
   #castPanel .btns button { flex:1; border:1px solid var(--line); background:#1a2331; color:var(--text); border-radius:12px; padding:12px; font-size:14px; font-weight:600; }
@@ -138,6 +143,8 @@
 <div id="castPanel">
   <h2>Show on another screen</h2>
   <div id="castStatus"></div>
+  <div id="castList"></div>
+  <div id="castMore" class="note" style="margin:0">Add another screen: scan this or type the address.</div>
   <div id="castQr"></div>
   <div id="castUrl"></div>
   <label class="tog" id="castSideRow"><span>Hold the phone sideways</span><input type="checkbox" id="castSide"></label>
@@ -613,12 +620,14 @@ function initGrids() {
   const short = S.quality, w = innerWidth, h = innerHeight;
   if (w <= h) { W = short; H = Math.round(short * h / w); } else { H = short; W = Math.round(short * w / h); }
   const m = Math.min(W, H); scaleX = W / m; scaleY = H / m;
-  allocate(); topoJitter = {}; updateTopo();
+  allocate(); updateTopo();
   if (photoActive && photoImg) applyPhoto();
 }
 
 /* ---------------- Obstacles (Voronoi / Delaunay walls) ---------------- */
-let topoJitter = {};
+// The pattern comes from a seed and grid positions, so every connected screen draws the same one.
+var topoSeed = Math.floor(Math.random() * 1e6);
+function topoRandom(i, j, k) { const v = Math.sin(i * 127.1 + j * 311.7 + k * 74.7 + topoSeed * 0.137) * 43758.5453; return (v - Math.floor(v)) * 2 - 1; }
 function updateTopo() {
   const c = document.createElement('canvas'); c.width = W; c.height = H;
   const ctx = c.getContext('2d');
@@ -628,11 +637,8 @@ function updateTopo() {
     const spacing = (24 - S.topoDensity) * 2 * rs;
     const jit = (S.topoJitter / 100) * spacing * 0.8;
     const pts = [];
-    for (let x = -spacing; x <= W + spacing; x += spacing) for (let y = -spacing; y <= H + spacing; y += spacing) {
-      const k = Math.round(x) + ',' + Math.round(y);
-      if (!topoJitter[k]) topoJitter[k] = { dx: Math.random() * 2 - 1, dy: Math.random() * 2 - 1 };
-      pts.push([x + topoJitter[k].dx * jit, y + topoJitter[k].dy * jit]);
-    }
+    for (let i = -1; i * spacing <= W + spacing; i++) for (let j = -1; j * spacing <= H + spacing; j++)
+      pts.push([i * spacing + topoRandom(i, j, 0) * jit, j * spacing + topoRandom(i, j, 1) * jit]);
     const del = d3.Delaunay.from(pts);
     ctx.strokeStyle = 'white'; ctx.lineWidth = 3 * rs; ctx.filter = `blur(${1.5 * rs}px)`;
     ctx.beginPath();
@@ -1286,7 +1292,7 @@ slider(obSub, 'topoDensity', 'Density', 4, 16, 1, 0);
 slider(obSub, 'topoJitter', 'Randomness %', 0, 100, 1, 0);
 const reroll = document.createElement('button'); reroll.textContent = 'New random pattern';
 reroll.style.cssText = 'background:#1a2331;border:1px solid var(--line);color:var(--text);border-radius:10px;padding:10px;font-size:13px';
-reroll.onclick = () => { castCmd('reroll'); topoJitter = {}; updateTopo(); buzz(10); }; obSub.appendChild(reroll);
+reroll.onclick = () => { topoSeed = Math.floor(Math.random() * 1e6); castDirty = true; updateTopo(); buzz(10); }; obSub.appendChild(reroll);
 
 // Quality
 sec = section('Music');
@@ -1404,7 +1410,15 @@ function savePicture() {
    and sends finger positions, tilt, music levels, settings and commands as small JSON messages. */
 const CAST = window.WakesCast || null;
 var castPanelOpen = false, photoId = '', remoteDrag = false;
-let screenAspect = 0.75, screenFps = 0, castUrl = '', castSide = false;
+let castUrl = '', castSide = false, mainSid = '', clockAt = 0, clockSent = 0;
+const screens = new Map();   // connection id -> { sid, name, w, h, fps }
+// The main screen sets the touchpad's shape and is the one that saves pictures. Remembered by the screen's own id, so it survives a reconnect.
+function mainScreen() {
+  let first = null;
+  for (const [id, s] of screens) { if (s.sid && s.sid === mainSid) return { id, s }; if (!first && s.w) first = { id, s }; }
+  return first;
+}
+const screenAspect = () => { const m = mainScreen(); return m && m.s.w ? Math.max(0.3, Math.min(3.4, m.s.w / m.s.h)) : 0.75; };
 try { castSide = localStorage.getItem('ww-side') === '1'; } catch (e) {}
 const castSend = m => { if (castLive) CAST.send(JSON.stringify(m)); };
 function castCmd(c, v) { castSend({ t: 'c', c, v }); }
@@ -1414,7 +1428,7 @@ const pad = $('pad'), padCtx = pad.getContext('2d');
 const padPts = new Map();
 let padDrag = null, padQ = [], padDots = [], padHandles = false, lastState = 0, lastTilt = '', lastAudio = false;
 function padRect() {
-  const asp = castSide ? 1 / screenAspect : screenAspect;
+  const asp = castSide ? 1 / screenAspect() : screenAspect();
   const top = 28, w0 = innerWidth - 24, h0 = innerHeight - top - 132;
   const w = Math.min(w0, h0 * asp), h = w / asp;
   return { x: (innerWidth - w) / 2, y: top + Math.max(0, (h0 - h) / 2), w, h };
@@ -1443,7 +1457,7 @@ pad.addEventListener('pointerdown', e => {
   }
   if (!p.inside) return;
   padPts.set(e.pointerId, { x: e.clientX, y: e.clientY, travel: 0 });
-  padQ.push([e.pointerId, 0, p.u, p.v, +pressureMod(e).toFixed(3)]);
+  padQ.push([e.pointerId, 0, p.u, p.v, +pressureMod(e).toFixed(3), fingerSeq++]);
   padDots.push([e.clientX, e.clientY, 1]);
 }, { passive: false });
 pad.addEventListener('pointermove', e => {
@@ -1468,7 +1482,7 @@ pad.addEventListener('contextmenu', e => e.preventDefault());
 function sendHandles() { castSend({ t: 'h', e: [emUV.x, emUV.y], g: [tgUV.x, tgUV.y], d: !!padDrag }); }
 function padFrame() {
   const now = performance.now();
-  if (castDirty && now - lastState > 50) { castDirty = false; lastState = now; castSend({ t: 's', s: S }); }
+  if (castDirty && now - lastState > 50) { castDirty = false; lastState = now; castSend({ t: 's', s: S, o: topoSeed }); }
   if (padHandles) { padHandles = false; sendHandles(); }
   const m = { t: 'f' };
   if (padQ.length) { m.p = padQ; padQ = []; }
@@ -1477,7 +1491,11 @@ function padFrame() {
   const audio = S.music && auState === 'running';
   if (audio || lastAudio) m.a = ['bass', 'lowmid', 'mid', 'high', 'vol', 'beat'].map(k => +AU[k].toFixed(3));
   lastAudio = audio;
-  if (m.p || m.g || m.a) castSend(m);
+  // One clock for all screens keeps rainbow colours and the fountain's rhythm in step.
+  if (!paused) simTime += S.dt * (1 + mod('speed') * 2) * 60 * Math.min(0.1, (now - clockAt) / 1000);
+  clockAt = now;
+  if (now - clockSent > 500) { clockSent = now; m.c = +simTime.toFixed(3); }
+  if (m.p || m.g || m.a || m.c !== undefined) castSend(m);
   drawPad();
 }
 function drawPad() {
@@ -1491,7 +1509,7 @@ function drawPad() {
     c.fillStyle = '#55657b'; c.font = '14px system-ui, sans-serif'; c.textAlign = 'center';
     c.fillText('Swipe here', 0, -4); c.fillText('The water moves on the other screen', 0, 16); c.restore();
   }
-  const col = S.colorMode === 'single' ? hexToRgb(S.color) : hsl(now01() * S.hueSpeed, 0.9, 0.6);
+  const col = S.colorMode === 'single' ? hexToRgb(S.color) : hsl(simTime * S.hueSpeed, 0.9, 0.6);
   c.fillStyle = `rgb(${col.map(v => Math.round(v * 255)).join()})`;
   if (padDots.length > 400) padDots.splice(0, padDots.length - 400);
   padDots = padDots.filter(p => (p[2] -= 0.04) > 0);
@@ -1503,17 +1521,27 @@ function drawPad() {
     if (!S.tgAuto) { const q = padXY(tgUV.x, tgUV.y); c.strokeStyle = '#ff4059'; c.beginPath(); c.moveTo(q[0] - 12, q[1]); c.lineTo(q[0] + 12, q[1]); c.moveTo(q[0], q[1] - 12); c.lineTo(q[0], q[1] + 12); c.stroke(); }
   }
 }
-const now01 = () => performance.now() / 1000 * 0.9;
 
-function castPhoto() {
+function castPhoto(only) {
   if (!castLive || !photoImg) return;
   const c = document.createElement('canvas'), iw = photoImg.naturalWidth || photoImg.width, ih = photoImg.naturalHeight || photoImg.height;
   const k = Math.min(1, 1280 / Math.max(iw, ih)); c.width = Math.round(iw * k); c.height = Math.round(ih * k);
   c.getContext('2d').drawImage(photoImg, 0, 0, c.width, c.height);
-  castSend({ t: 'c', c: 'photo', v: c.toDataURL('image/jpeg', 0.88), id: photoId });
+  const msg = { t: 'c', c: 'photo', v: c.toDataURL('image/jpeg', 0.88), id: photoId };
+  if (only) CAST.sendTo(only, JSON.stringify(msg)); else castSend(msg);
 }
-function castSnap() { const k = CAST.expectPicture(pictureName()); castCmd('snap', k); toast('Saving the picture from the other screen'); buzz(15); }
-function castAll() { castDirty = false; castSend({ t: 's', s: S }); sendHandles(); castCmd('pause', paused); lastTilt = ''; if (photoActive) castPhoto(); }
+function castSnap() {
+  const m = mainScreen(); if (!m) return;
+  CAST.sendTo(m.id, JSON.stringify({ t: 'c', c: 'snap', v: CAST.expectPicture(pictureName()) }));
+  toast('Saving the picture from ' + (m.s.name || 'the screen')); buzz(15);
+}
+// Everything a newly connected screen needs. Screens already running are left undisturbed.
+function castWelcome(id) {
+  const to = m => CAST.sendTo(id, JSON.stringify(m));
+  to({ t: 's', s: S, o: topoSeed }); to({ t: 'h', e: [emUV.x, emUV.y], g: [tgUV.x, tgUV.y], d: false });
+  to({ t: 'c', c: 'pause', v: paused }); to({ t: 'f', c: simTime }); to({ t: 'c', c: 'who' });
+  lastTilt = ''; if (photoActive) castPhoto(id);
+}
 function setCastLive(on) {
   if (on === castLive) return;
   castLive = on; document.body.classList.toggle('casting', on);
@@ -1532,24 +1560,49 @@ function castRefresh(force) {
     castUrl = url; $('castUrl').textContent = url;
     if (url) { const q = qrcode(0, 'M'); q.addData(url); q.make(); $('castQr').innerHTML = q.createSvgTag({ cellSize: 4, margin: 0, scalable: true }); }
   }
-  $('castQr').classList.toggle('hidden', !url || castLive); $('castUrl').classList.toggle('hidden', !url || castLive);
+  $('castQr').classList.toggle('hidden', !url); $('castUrl').classList.toggle('hidden', !url);
+  $('castMore').classList.toggle('hidden', !url || !castLive); drawScreens();
   $('castSideRow').classList.toggle('hidden', !castLive); $('castStop').classList.toggle('hidden', !url);
-  $('castStatus').textContent = castLive ? 'Connected' + (screenFps ? ' · ' + screenFps + ' frames per second' : '') + '. Close this and swipe on the phone.'
-    + (screenFps && screenFps < 30 ? ' If it stutters, lower Settings › Quality.' : '')
+  $('castStatus').textContent = castLive ? (screens.size === 1 ? 'Connected. ' : screens.size + ' screens connected. Tap the one that sets the touchpad shape and saves pictures. ')
+    + ([...screens.values()].some(s => s.fps && s.fps < 30) ? 'If one stutters, lower Settings › Quality.' : '')
     : url ? "Scan this with the tablet's camera, or type the address into its browser. Both must be on the same Wi-Fi, or join the tablet to this phone's hotspot."
     : 'Connect this phone to Wi-Fi, or turn on its hotspot. This panel will continue by itself.';
 }
-window.__castClients = n => {
+function drawScreens() {
+  const box = $('castList'), main = mainScreen(); box.classList.toggle('hidden', !castLive);
+  const names = {};
+  const rows = [...screens].map(([id, s]) => {
+    const base = s.name || 'Screen'; names[base] = (names[base] || 0) + 1;
+    return { id, sid: s.sid, sel: !!main && main.id === id, label: base + (names[base] > 1 ? ' ' + names[base] : ''), info: (s.w ? s.w + '×' + s.h : '') + (s.fps ? ' · ' + s.fps + ' fps' : '') };
+  });
+  while (box.children.length > rows.length) box.lastChild.remove();
+  rows.forEach((r, i) => {   // rows are reused, so a refresh never swallows a tap
+    let b = box.children[i];
+    if (!b) { b = document.createElement('button'); b.append(document.createElement('span'), document.createElement('small')); box.append(b); }
+    b.classList.toggle('sel', r.sel); b.children[0].textContent = r.label; b.children[1].textContent = r.info;
+    b.onclick = () => { mainSid = r.sid; padPts.clear(); drawScreens(); buzz(10); };
+  });
+}
+window.__castClients = ids => {
+  const n = ids.length, added = ids.filter(id => !screens.has(id));
+  for (const id of [...screens.keys()]) if (!ids.includes(id)) screens.delete(id);
+  added.forEach(id => screens.set(id, { sid: '', name: '', w: 0, h: 0, fps: 0 }));
   const was = castLive; setCastLive(n > 0);
-  if (n > 0) castAll();
+  added.forEach(castWelcome);
   if (n > 0 && !was) { if (castPanelOpen) openCast(false); toast('Connected · this phone is now the touchpad'); buzz(25); }
-  else if (!n && was) { screenFps = 0; toast('The other screen disconnected'); }
+  else if (n > 0 && added.length) toast(n + ' screens connected');
+  else if (!n && was) { toast('The other screen disconnected'); }
   castRefresh();
 };
-window.__castMessage = text => {
+window.__castMessage = (id, text) => {
+  const s = screens.get(id); if (!s) return;
   let m; try { m = JSON.parse(text); } catch (e) { return; }
-  if (m.t === 'size' && m.w > 50 && m.h > 50) screenAspect = Math.max(0.3, Math.min(3.4, m.w / m.h));
-  if (m.t === 'fps') { screenFps = Math.round(+m.v) || 0; castRefresh(); }
+  if (m.t === 'size' && m.w > 50 && m.h > 50) {
+    s.w = Math.round(+m.w); s.h = Math.round(+m.h); s.sid = String(m.sid || '').slice(0, 40); s.name = String(m.name || '').slice(0, 24);
+    if (!mainSid) mainSid = s.sid;
+  }
+  if (m.t === 'fps') s.fps = Math.round(+m.v) || 0;
+  castRefresh();
 };
 
 // Tablet: receive and apply.
@@ -1562,17 +1615,19 @@ function countFrame() {
   frames++; const now = performance.now();
   if (now - framesAt > 2000) { if (ws && ws.readyState === 1) ws.send(JSON.stringify({ t: 'fps', v: frames * 1000 / (now - framesAt) })); frames = 0; framesAt = now; }
 }
-function applyRemote(n) {
-  const q = S.quality, topo = ['obstacles', 'topoMode', 'topoDensity', 'topoJitter'].some(k => S[k] !== n[k]);
+function applyRemote(n, seed) {
+  const q = S.quality, topo = ['obstacles', 'topoMode', 'topoDensity', 'topoJitter'].some(k => S[k] !== n[k]) || seed !== topoSeed;
+  if (Number.isFinite(seed)) topoSeed = seed;
   for (const k in DEF) if (typeof n[k] === typeof DEF[k]) S[k] = n[k];
   if (S.quality !== q) initGrids(); else if (topo) updateTopo();
 }
-function remotePointer([id, kind, u, v, pm]) {
+function remotePointer([id, kind, u, v, pm, seq]) {
   const key = 'r' + id;
   if (kind === 2) { const p = pointers.get(key); if (p) { if (p.path.length || p.fresh) p.gone = true; else pointers.delete(key); } return; }
   const x = u * W, y = v * H;
   let p = pointers.get(key);
   if (kind === 0 || !p) {
+    if (seq !== undefined) fingerSeq = seq;   // same finger colours on every screen
     p = { x, y, px: x, py: y, path: [], pmod: pm, travel: 0, fcolor: FINGER_COLORS[fingerSeq % FINGER_COLORS.length], hueOff: (fingerSeq * 0.17) % 1, fresh: true };
     fingerSeq++; pointers.set(key, p); return;
   }
@@ -1583,7 +1638,7 @@ function remoteCommand(m) {
     case 'clear': clearAll(); break;
     case 'fade': fadeOut(); break;
     case 'pause': paused = !!m.v; break;
-    case 'reroll': topoJitter = {}; updateTopo(); break;
+    case 'who': sendSize(); break;
     case 'restore': if (photoImg) applyPhoto(); break;
     case 'photo':
       if (m.id === photoId || typeof m.v !== 'string' || !m.v.startsWith('data:image/')) break;
@@ -1597,10 +1652,11 @@ function connectPhone() {
   s.onmessage = e => {
     wsAt = performance.now(); const m = JSON.parse(e.data);
     if (m.t === 'f') {
+      if (m.c !== undefined && Math.abs(m.c - simTime) > 0.1) simTime = m.c;
       if (m.p) m.p.forEach(remotePointer);
       if (m.g) { grav.x = m.g[0]; grav.y = m.g[1]; }
       if (m.a) { m.a.forEach((v, i) => remoteAU[i] = v); remoteAt = wsAt; }
-    } else if (m.t === 's') applyRemote(m.s);
+    } else if (m.t === 's') applyRemote(m.s, m.o);
     else if (m.t === 'h') { [emUV.x, emUV.y] = m.e; [tgUV.x, tgUV.y] = m.g; remoteDrag = m.d; }
     else if (m.t === 'c') remoteCommand(m);
   };
@@ -1610,7 +1666,13 @@ function connectPhone() {
     remoteDrag = false; dispNote('Waiting for the phone…', true); setTimeout(connectPhone, 1000);
   };
 }
-function sendSize() { if (ws && ws.readyState === 1) ws.send(JSON.stringify({ t: 'size', w: innerWidth, h: innerHeight })); }
+const mySid = Math.random().toString(36).slice(2) + Date.now().toString(36);
+const myName = (() => {
+  const u = navigator.userAgent;
+  return /iPad/.test(u) || (/Macintosh/.test(u) && navigator.maxTouchPoints > 1) ? 'iPad' : /iPhone/.test(u) ? 'iPhone' : /TV|Tizen|Web0S/i.test(u) ? 'TV'
+    : /Android/.test(u) ? (/Mobile/.test(u) ? 'Android phone' : 'Android tablet') : /Windows/.test(u) ? 'Windows PC' : /Macintosh/.test(u) ? 'Mac' : /CrOS/.test(u) ? 'Chromebook' : /Linux/.test(u) ? 'Linux PC' : 'Screen';
+})();
+function sendSize() { if (ws && ws.readyState === 1) ws.send(JSON.stringify({ t: 'size', w: innerWidth, h: innerHeight, sid: mySid, name: myName })); }
 const isFull = () => !!(document.fullscreenElement || document.webkitFullscreenElement) || navigator.standalone || matchMedia('(display-mode: standalone)').matches;
 function dispNote(text, stay) {
   const n = $('dispNote'), root = document.documentElement; $('dispText').textContent = text; n.classList.remove('gone');
@@ -1635,7 +1697,7 @@ function startSecondScreen() {
   $('castSide').onchange = e => { castSide = e.target.checked; lastTilt = ''; try { localStorage.setItem('ww-side', castSide ? '1' : '0'); } catch (_) {} };
   $('scrim').addEventListener('pointerdown', () => { if (castPanelOpen) openCast(false); });
   setInterval(castRefresh, 1500);
-  if (CAST.running() && CAST.clients() > 0) window.__castClients(CAST.clients());   // the page reloaded while connected
+  { const ids = JSON.parse(CAST.clients()); if (CAST.running() && ids.length) window.__castClients(ids); }   // the page reloaded while connected
 }
 
 /* ---------------- Start ---------------- */

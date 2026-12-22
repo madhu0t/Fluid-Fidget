@@ -26,6 +26,11 @@ Wi-Fi, or the tablet can join the phone's hotspot. The tablet runs the simulatio
 tilt, music levels and settings. It needs WebGL2 (iPadOS 15 or newer). Anyone on the same network can open the address
 while it is on.
 
+Up to 20 screens (tablets, PCs, TVs with a WebGL2 browser) can connect at once. Each runs its own simulation, so they
+follow the same swipes but the swirls differ a little. The list in the panel shows every screen and its frame rate; the
+selected one sets the touchpad's shape and is the one that "Save picture" saves. On an iPad, "Add to Home Screen" removes
+Safari's bars and the full-screen X.
+
 ## Build
 
 Every push to `main` makes GitHub Actions build two APKs and publish them under **Releases**:
