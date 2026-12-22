@@ -14,6 +14,9 @@ the GPU solves the Navier–Stokes equations in real time (WebGL2).
 - Photo as dye: take a photo or pick one from the gallery and smudge it with your fingers
 - Focus mode: hide every control; two-finger double-tap or Back brings them back
 - Music: phone audio or microphone drives the fountain, swirl, speed, jitter, colours and more; equations can use bass, mid, high, beat
+- Fountain paths: 12 ready-made loops (oval, infinity, lines, heart, spiral...) for the source and the aim, sized to the screen, with easing, or your own equations
+- Note splashes: every note paints a stroke; in 2sc they can travel from screen to screen, or split by pitch
+- My presets: save the current settings under a name and load them later
 - Save a picture to Pictures › Water Wakes
 - Second screen (2sc app only): show the fluid on a tablet (iPad included) and use the phone as its touchpad
 - Settings are remembered

@@ -113,6 +113,12 @@
   body.casting #btnCast { color:#0b1018; background:rgba(45,212,191,.85); }
   body.casting #photoMenu { right:12px; }
   body.casting #hint { display:none; }
+  #mineSave { background:var(--accent); color:#0b1018; border:none; border-radius:10px; padding:0 18px; font-size:14px; font-weight:700; }
+  #mineList { display:flex; flex-direction:column; gap:8px; margin-top:14px; }
+  .mine { display:flex; gap:8px; }
+  .mine button { background:#1a2331; border:1px solid var(--line); color:var(--text); border-radius:12px; padding:12px; font-size:14px; }
+  .mine button:first-child { flex:1; text-align:left; font-weight:600; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .mine button.sure { background:#7f1d1d; border-color:#b91c1c; }
   #castPanel { position:fixed; left:50%; top:50%; transform:translate(-50%,-50%); width:min(340px, calc(100vw - 32px)); max-height:calc(100vh - 32px); overflow-y:auto; z-index:26; display:none;
     flex-direction:column; gap:14px; background:#111722; border:1px solid var(--line); border-radius:18px; padding:18px; box-shadow:0 12px 50px rgba(0,0,0,.6); line-height:1.45; }
   #castPanel.open { display:flex; }
@@ -121,6 +127,8 @@
   #castQr svg { width:190px; height:190px; }
   body.casting #castQr svg { width:120px; height:120px; }
   #castList { display:flex; flex-direction:column; gap:8px; max-height:34vh; overflow-y:auto; flex:none; }
+  #castList .scr { display:flex; gap:8px; }
+  #castList .scr button:first-child { flex:1; min-width:0; }
   #castList button { display:flex; justify-content:space-between; gap:10px; text-align:left; background:#0b1018; color:var(--text); border:1px solid var(--line); border-radius:12px; padding:11px 13px; font-size:14px; }
   #castList button.sel { border-color:var(--accent); background:#12303a; }
   #castList small { color:var(--dim); font-size:12px; white-space:nowrap; font-variant-numeric:tabular-nums; }
@@ -190,6 +198,11 @@
 <div id="sheet">
   <div class="grab"></div>
   <div class="sheet-head"><h2>Water Wakes</h2><button id="btnReset">Reset all</button></div>
+  <div class="seg" id="sheetTabs" style="margin:0 16px 10px;flex:none"><button data-t="sheetBody" class="sel">Settings</button><button data-t="mineBody">My presets</button></div>
+  <div class="sheet-body hidden" id="mineBody">
+    <div style="display:flex;gap:10px"><input type="text" id="mineName" maxlength="40" placeholder="Name for the current settings" style="font-family:inherit;font-size:14px;flex:1;user-select:text;-webkit-user-select:text"><button id="mineSave">Save</button></div>
+    <div id="mineList"></div>
+  </div>
   <div class="sheet-body" id="sheetBody">
     <div class="presets" id="presets"></div>
   </div>
@@ -504,6 +517,9 @@ const DEF = {
   emitter: false, emType: 0, emSize: 0.1, wave: 1, freq: 5, waveEq: 'Math.sin(t*5)*Math.cos(t*2)', emForce: 400, emColor: '#10b981',
   emAuto: false, emEqX: '0.5 + Math.sin(t*0.5)*0.3', emEqY: '0.5 + Math.cos(t*0.5)*0.3',
   tgAuto: false, tgEqX: '0.5 + Math.sin(t*0.3)*0.2', tgEqY: '0.5 + Math.cos(t*0.4)*0.2', showHandles: true,
+  emPath: 'oval', emW: 0.6, emH: 0.5, emCX: 0.5, emCY: 0.5, emLoop: 8, emEase: 0,
+  tgPath: 'leftright', tgW: 0.6, tgH: 0.3, tgCX: 0.5, tgCY: 0.7, tgLoop: 8, tgEase: 0,
+  splash: false, splashSize: 1.0, spread: 'all',
   photoKeep: true, photoTilt: false,
   obstacles: false, topoMode: 'voronoi', topoDensity: 8, topoJitter: 60
 };
@@ -516,7 +532,9 @@ const PRESETS = {
   'Lava lamp': { clean: true, tilt: true, tiltStrength: 60, vort: 8, denDiss: 0.9995, velDiss: 0.996, radius: 0.004, force: 12, exposure: 1.3 },
 };
 let S;
-try { S = Object.assign({}, DEF, JSON.parse(localStorage.getItem('ww-settings') || '{}')); } catch (e) { S = Object.assign({}, DEF); }
+// Settings from before the path list existed keep the equations they were using.
+const upgrade = o => (o.emPath === undefined && o.emAuto && (o.emPath = 'custom'), o.tgPath === undefined && o.tgAuto && (o.tgPath = 'custom'), o);
+try { S = Object.assign({}, DEF, upgrade(JSON.parse(localStorage.getItem('ww-settings') || '{}'))); } catch (e) { S = Object.assign({}, DEF); }
 // One-time move to the new defaults (fade 0.999, clean dye) for settings saved by older versions.
 try {
   if ((+localStorage.getItem('ww-ver') || 1) < 2) { S.denDiss = DEF.denDiss; S.clean = DEF.clean; localStorage.setItem('ww-settings', JSON.stringify(S)); }
@@ -738,7 +756,66 @@ function updateAudio() {
   if (raw[0] > auBassAvg * 1.35 && raw[0] > auPeak[0] * 0.35 && now - auLastBeat > 180) { AU.beat = 1; auLastBeat = now; }
   else AU.beat *= 0.86;
   auBassAvg = auBassAvg * 0.94 + raw[0] * 0.06;
+  findNotes(raw, now);
   if (sheetOpen) { drawMeter(); updateMusicStatus(); }
+}
+// Notes: a band jumping clearly above its own recent level. The app hears the mix, so "notes" are told apart by pitch range.
+const noteAvg = [0, 0, 0, 0], noteAt = [0, 0, 0, 0], NOTE_Y = [0.2, 0.4, 0.6, 0.8];
+let noteSeq = 0, noteTurn = -1, noteDir = 1, noteStep = 0, noteY = 0.5, noteEnv = [];
+function findNotes(raw, now) {
+  const hit = [];
+  for (let b = 0; b < 4; b++) {
+    if (raw[b] > noteAvg[b] * 1.4 && raw[b] > auPeak[b] * 0.3 && raw[b] > 2e-4 && now - noteAt[b] > 150) { hit.push(b); noteAt[b] = now; }
+    noteAvg[b] = noteAvg[b] * 0.9 + raw[b] * 0.1;
+  }
+  const line = castLive ? screenLine() : [], n = line.length, mode = n > 1 ? S.spread : 'all';
+  for (let i = 0; i < noteEnv.length; i++) noteEnv[i] *= 0.94;
+  if (!hit.length) return;
+  if ((mode === 'turns' || mode === 'bounce') && now - noteStep > 110) {   // notes struck together share a screen
+    noteStep = now;
+    if (mode === 'turns') { noteDir = 1; noteTurn = (noteTurn + 1) % n; }
+    else { if (noteTurn + noteDir >= n) noteDir = -1; else if (noteTurn + noteDir < 0) noteDir = 1; noteTurn = Math.max(0, Math.min(n - 1, noteTurn + noteDir)); }
+  }
+  for (const b of hit) {
+    const power = Math.min(1, raw[b] / auPeak[b]), y = Math.max(0.08, Math.min(0.92, NOTE_Y[b] + (Math.random() - 0.5) * 0.16)), hue = (simTime * S.hueSpeed * 0.3 + b * 0.22) % 1;
+    noteSeq++;
+    let to = null, x0, x1, y0 = noteY;
+    if (mode === 'turns' || mode === 'bounce') {      // sweep right across, starting where the last screen's stroke left off
+      const k = Math.min(noteTurn, n - 1); to = line[k]; noteEnv[k] = 1; x0 = noteDir > 0 ? 0.04 : 0.96; x1 = 1 - x0;
+    } else {
+      if (mode === 'pitch') to = line[Math.min(n - 1, Math.floor((b + (noteSeq * 0.618) % 1) * n / 4))];
+      const d = noteSeq % 2 ? 1 : -1; x0 = 0.5 - d * (0.1 + Math.random() * 0.3); x1 = x0 + d * 0.4; y0 = y + (Math.random() - 0.5) * 0.2;
+    }
+    noteY = y;
+    if (!S.splash) continue;
+    const note = [x0, y0, x1, y, hue, power].map(v => +v.toFixed(3));
+    if (!castLive) playNote(note);
+    else if (to === null) castSend({ t: 'n', n: note });
+    else CAST.sendTo(to, JSON.stringify({ t: 'n', n: note }));
+  }
+}
+// What each screen hears, so the fountain and the other music routes follow the same order as the splashes.
+function audioFor(k, n) {
+  const a = [AU.bass, AU.lowmid, AU.mid, AU.high, AU.vol, AU.beat];
+  if (S.spread === 'pitch') { let v = 0; for (let b = 0; b < 4; b++) { if ((b + 1) * n / 4 <= k || b * n / 4 >= k + 1) a[b] = 0; v = Math.max(v, a[b]); } a[4] = v; if (k > 0) a[5] = 0; return a; }
+  return a.map(v => v * (noteEnv[k] || 0));
+}
+// A note is a brush stroke that the app draws by itself in about a third of a second.
+const strokes = []; let strokeSeq = 0;
+function playNote([x0, y0, x1, y1, hue, power]) {
+  if (strokes.length > 24) return;
+  strokes.push({ x0, y0, x1, y1, i: 0, key: 'n' + (strokeSeq++), rgb: hsl(hue, 0.9, 0.55), pmod: (0.4 + power * 0.9) * S.splashSize });
+}
+function stepStrokes() {
+  for (let k = strokes.length - 1; k >= 0; k--) {
+    const q = strokes[k], N = 20, u = q.i / N, e = u * u * (3 - 2 * u);
+    const x = (q.x0 + (q.x1 - q.x0) * u) * W, y = (q.y0 + (q.y1 - q.y0) * e + Math.sin(u * Math.PI) * 0.05) * H;
+    let p = pointers.get(q.key);
+    if (!p) { p = { x, y, px: x, py: y, path: [], travel: 0, rgb: q.rgb, fcolor: '#ffffff', hueOff: 0 }; pointers.set(q.key, p); }
+    else p.path.push({ x, y });
+    p.pmod = q.pmod * (0.35 + 0.65 * Math.sin(Math.PI * Math.min(1, 0.15 + u * 0.85)));
+    if (++q.i > N) { p.gone = true; strokes.splice(k, 1); }
+  }
 }
 function mod(key) {
   if (!S.music) return 0;
@@ -755,6 +832,7 @@ function stepJitter() {
 
 /* ---------------- Touch / pen input ---------------- */
 const pointers = new Map();
+const touches = () => [...pointers.keys()].filter(k => typeof k === 'number').length;   // music strokes are pointers too, but not fingers
 let activeDrag = null;
 const emUV = { x: 0.5, y: 0.25 }, tgUV = { x: 0.5, y: 0.6 };
 function toGrid(e) {
@@ -770,13 +848,13 @@ canvas.addEventListener('pointerdown', e => {
   e.preventDefault(); poke();
   try { canvas.setPointerCapture(e.pointerId); } catch (_) {}
   const g = toGrid(e);
-  if (S.emitter && S.showHandles && !focusMode && pointers.size === 0) {
+  if (S.emitter && S.showHandles && !focusMode && touches() === 0) {
     const u = g.x / W, v = g.y / H;
     const dE = Math.hypot((u - emUV.x) * scaleX, (v - emUV.y) * scaleY);
     const dT = Math.hypot((u - tgUV.x) * scaleX, (v - tgUV.y) * scaleY);
     if (Math.min(dE, dT) < 0.07) { activeDrag = { id: e.pointerId, node: dE <= dT ? 'em' : 'tg' }; buzz(12); return; }
   }
-  if (focusMode && pointers.size === 1) {
+  if (focusMode && touches() === 1) {
     const now = performance.now();
     if (now - lastTwoFinger < 450) { setFocus(false); lastTwoFinger = 0; } else lastTwoFinger = now;
   }
@@ -839,7 +917,7 @@ function applyPointers() {
   const step = Math.max(2, Math.sqrt(S.radius) * Math.min(W, H) * 0.5);
   for (const [id, ptr] of pointers) {
     if (ptr.gone) pointers.delete(id);   // lifted on the phone: draw what is left, then forget it
-    const rgb = colorForFinger(ptr);
+    const rgb = ptr.rgb || colorForFinger(ptr);
     if (ptr.fresh) { ptr.fresh = false; if (!ptr.path.length) { splat(ptr.px, ptr.py, 0, 0, rgb, ptr.pmod); continue; } }
     if (!ptr.path.length) continue;
     const end = ptr.path[ptr.path.length - 1];
@@ -885,13 +963,44 @@ window.addEventListener('devicemotion', e => {
 
 /* ---------------- Emitter ---------------- */
 const eqCache = new Map();
-function evalEq(src, t, fallback) {
+function evalEq(src, t, fallback, p = 0, s = 0) {
   try {
     let f = eqCache.get(src);
-    if (!f) { f = new Function('t', 'Math', 'bass', 'lowmid', 'mid', 'high', 'vol', 'beat', 'return (' + src + ');'); eqCache.set(src, f); }
-    const v = f(t, Math, AU.bass, AU.lowmid, AU.mid, AU.high, AU.vol, AU.beat);
+    if (!f) { f = new Function('t', 'Math', 'bass', 'lowmid', 'mid', 'high', 'vol', 'beat', 'p', 's', 'return (' + src + ');'); eqCache.set(src, f); }
+    const v = f(t, Math, AU.bass, AU.lowmid, AU.mid, AU.high, AU.vol, AU.beat, p, s);
     return Number.isFinite(v) ? v : fallback;
   } catch (_) { return fallback; }
+}
+// Ready-made fountain paths. x and y run from -1 to 1 and are scaled to the chosen width and height of the screen.
+// p goes 0 to 1 once per loop; s goes 0 to 1 and back once per loop (for strokes). Easing is applied to both.
+const PATHS = {
+  oval: ['Oval', 'Math.cos(2*Math.PI*p)', 'Math.sin(2*Math.PI*p)'],
+  infinity: ['Infinity ∞', 'Math.sin(2*Math.PI*p)', 'Math.sin(4*Math.PI*p)'],
+  eight: ['Figure 8 (upright)', 'Math.sin(4*Math.PI*p)', 'Math.sin(2*Math.PI*p)'],
+  updown: ['Line, up and down', '0', '2*s-1'],
+  leftright: ['Line, left and right', '2*s-1', '0'],
+  diagonal: ['Line, diagonal', '2*s-1', '2*s-1'],
+  swing: ['Swing (pendulum)', 'Math.sin(Math.PI*(s-0.5))', '1-2*Math.cos(Math.PI*(s-0.5))'],
+  wave: ['Wave', '2*s-1', 'Math.sin(6*Math.PI*s)'],
+  box: ['Box', 'Math.max(-1,Math.min(1,1.4142*Math.cos(2*Math.PI*p)))', 'Math.max(-1,Math.min(1,1.4142*Math.sin(2*Math.PI*p)))'],
+  flower: ['Flower', 'Math.cos(4*Math.PI*p)*Math.cos(2*Math.PI*p)', 'Math.cos(4*Math.PI*p)*Math.sin(2*Math.PI*p)'],
+  heart: ['Heart', 'Math.sin(2*Math.PI*p)**3', '(13*Math.cos(2*Math.PI*p)-5*Math.cos(4*Math.PI*p)-2*Math.cos(6*Math.PI*p)-Math.cos(8*Math.PI*p)+2.5)/14.5'],
+  spiral: ['Spiral, out and in', 's*Math.cos(8*Math.PI*p)', 's*Math.sin(8*Math.PI*p)'],
+};
+const EASE = [u => u, u => u * u, u => 1 - (1 - u) * (1 - u), u => u * u * (3 - 2 * u)];   // steady, in, out, in and out
+const pathBox = (c, size) => { const h = Math.min(0.48, Math.max(0, size / 2)); return [Math.max(h + 0.02, Math.min(0.98 - h, c)), h]; };   // the whole loop stays on the screen
+function pathPoint(who, t) {
+  const f = EASE[S[who + 'Ease']] || EASE[0], raw = (((t / Math.max(0.2, S[who + 'Loop'])) % 1) + 1) % 1;
+  const p = f(raw), s = raw < 0.5 ? f(raw * 2) : 1 - f(raw * 2 - 1), d = PATHS[S[who + 'Path']];
+  if (!d) return [evalEq(S[who + 'EqX'], t, 0.5, p, s), evalEq(S[who + 'EqY'], t, 0.5, p, s)];
+  const [cx, hw] = pathBox(S[who + 'CX'], S[who + 'W']), [cy, hh] = pathBox(S[who + 'CY'], S[who + 'H']);
+  return [cx + hw * evalEq(d[1], t, 0, p, s), cy + hh * evalEq(d[2], t, 0, p, s)];
+}
+function pathToCustom(who) {
+  const d = PATHS[S[who + 'Path']]; if (!d) return;
+  const n = v => String(+v.toFixed(3)), [cx, hw] = pathBox(S[who + 'CX'], S[who + 'W']), [cy, hh] = pathBox(S[who + 'CY'], S[who + 'H']);
+  S[who + 'EqX'] = `${n(cx)} + ${n(hw)}*(${d[1]})`; S[who + 'EqY'] = `${n(cy)} + ${n(hh)}*(${d[2]})`;
+  S[who + 'Path'] = 'custom'; changed(who + 'Path');
 }
 function waveValue(t) {
   const ph = t * S.freq;
@@ -919,8 +1028,8 @@ function fountainColor(fm) {
 }
 function runEmitter(dt) {
   if (!S.emitter) return;
-  if (S.emAuto) { emUV.x = evalEq(S.emEqX, simTime, 0.5); emUV.y = evalEq(S.emEqY, simTime, 0.5); }
-  if (S.tgAuto) { tgUV.x = evalEq(S.tgEqX, simTime, 0.5); tgUV.y = evalEq(S.tgEqY, simTime, 0.5); }
+  if (S.emAuto) [emUV.x, emUV.y] = pathPoint('em', simTime);
+  if (S.tgAuto) [tgUV.x, tgUV.y] = pathPoint('tg', simTime);
   let fm = waveValue(simTime);
   if (routed('pulse')) { const a = S.m_pulse_amt; fm = fm * (1 - a) + AU[S.m_pulse_band] * a; } // fountain follows the music
   if (Math.abs(fm) < 0.001) return;
@@ -997,9 +1106,11 @@ function render() {
 
 let paused = false;
 function frame() {
-  if (castLive) { updateAudio(); padFrame(); requestAnimationFrame(frame); return; }
+  if (castLive) { updateAudio(); if (sheetOpen) drawPaths(); padFrame(); requestAnimationFrame(frame); return; }
   if (DISPLAY) countFrame();
   updateAudio();
+  if (sheetOpen) drawPaths();
+  stepStrokes();
   applyPointers();
   if (!paused) step();
   render();
@@ -1207,13 +1318,42 @@ function colorIn(sec, key, label) {
   binders[key] = sync; sync(); sec.appendChild(r); return r;
 }
 
+function smallButton(text, fn) {
+  const b = document.createElement('button'); b.textContent = text; b.onclick = fn;
+  b.style.cssText = 'background:#1a2331;border:1px solid var(--line);color:var(--text);border-radius:10px;padding:10px;font-size:13px'; return b;
+}
+// Path picker for the fountain's source ('em') or aim ('tg').
+function pathControls(box, who, label) {
+  select(box, who + 'Path', label + ' path', [...Object.entries(PATHS).map(([k, v]) => [k, v[0]]), ['custom', 'Custom equations']]);
+  const eq = document.createElement('div'); eq.className = 'note'; eq.style.cssText = 'margin-top:-4px;font-family:ui-monospace,monospace;word-break:break-word'; box.appendChild(eq);
+  slider(box, who + 'Loop', 'Loop time', 0.5, 30, 0.5, v => v.toFixed(1) + ' s', 'At normal speed. The Fluid speed slider also changes it.');
+  seg(box, who + 'Ease', 'Ease in every loop', [[0, 'Steady'], [1, 'In'], [2, 'Out'], [3, 'In & out']]);
+  const ready = document.createElement('div'); ready.className = 'sub'; box.appendChild(ready);
+  const pct = v => Math.round(v * 100) + '%';
+  slider(ready, who + 'W', 'Width of the screen', 0, 0.96, 0.02, pct); slider(ready, who + 'H', 'Height of the screen', 0, 0.96, 0.02, pct);
+  slider(ready, who + 'CX', 'Centre, left to right', 0, 1, 0.01, pct); slider(ready, who + 'CY', 'Centre, bottom to top', 0, 1, 0.01, pct);
+  ready.appendChild(smallButton('Edit as custom equations', () => pathToCustom(who)));
+  const own = document.createElement('div'); own.className = 'sub'; box.appendChild(own);
+  textIn(own, who + 'EqX', label + ' X'); textIn(own, who + 'EqY', label + ' Y');
+  const tip = document.createElement('div'); tip.className = 'note'; tip.style.marginTop = '0';
+  tip.textContent = '0 is left or bottom, 1 is right or top. Use t (time), p (0 to 1 every loop), s (0 to 1 and back every loop). Loop time and easing apply to p and s.'; own.appendChild(tip);
+  return () => { const d = PATHS[S[who + 'Path']]; ready.classList.toggle('hidden', !d); own.classList.toggle('hidden', !!d); eq.classList.toggle('hidden', !d);
+    if (d) eq.textContent = ('x = ' + d[1] + '\ny = ' + d[2]).replace(/Math\./g, '').replace(/PI/g, 'π'); eq.style.whiteSpace = 'pre-line'; };
+}
+// Switch to a complete set of settings (built-in or saved preset).
+function useSettings(next) {
+  const old = S; S = next; syncAll(); persist(); refreshChips();
+  if (S.quality !== old.quality) initGrids(); else updateTopo();
+  if (S.music !== old.music || S.musicSrc !== old.musicSrc) { audioStop(); if (S.music) audioStart(); }
+}
+
 // Presets
 const pr = $('presets');
 for (const name in PRESETS) {
   const b = document.createElement('button'); b.textContent = name;
   b.onclick = () => {
     const keep = { quality: S.quality, haptics: S.haptics, shake: S.shake, colorMode: S.colorMode, color: S.color };
-    S = Object.assign({}, DEF, keep, PRESETS[name]); syncAll(); persist(); refreshChips(); updateTopo(); toast(name); buzz(10);
+    useSettings(Object.assign({}, DEF, keep, PRESETS[name])); toast(name); buzz(10);
   };
   pr.appendChild(b);
 }
@@ -1278,10 +1418,24 @@ colorIn(emSub, 'emColor', 'Picked jet colour');
 toggle(emSub, 'showHandles', 'Show handles');
 toggle(emSub, 'emAuto', 'Auto-move source');
 const emEq = document.createElement('div'); emEq.className = 'sub'; emSub.appendChild(emEq);
-textIn(emEq, 'emEqX', 'Source X(t)'); textIn(emEq, 'emEqY', 'Source Y(t)');
+const emPathUi = pathControls(emEq, 'em', 'Source');
 toggle(emSub, 'tgAuto', 'Auto-move aim');
 const tgEq = document.createElement('div'); tgEq.className = 'sub'; emSub.appendChild(tgEq);
-textIn(tgEq, 'tgEqX', 'Aim X(t)'); textIn(tgEq, 'tgEqY', 'Aim Y(t)');
+const tgPathUi = pathControls(tgEq, 'tg', 'Aim');
+const pathView = document.createElement('canvas'); pathView.style.cssText = 'align-self:center;border:1px solid var(--line);border-radius:10px;background:#0b1018'; emSub.appendChild(pathView);
+const pathNote = document.createElement('div'); pathNote.className = 'note'; pathNote.style.marginTop = '0'; pathNote.textContent = 'Green: source. Red: aim. The frame is the screen.'; emSub.appendChild(pathNote);
+function drawPaths() {
+  if (!S.emitter || !(S.emAuto || S.tgAuto)) return;
+  const asp = castLive ? screenAspect() : innerWidth / innerHeight, k = 150 / Math.max(asp, 1), w = Math.round(k * asp), h = Math.round(k), c = pathView.getContext('2d');
+  if (pathView.width !== w * 2 || pathView.height !== h * 2) { pathView.width = w * 2; pathView.height = h * 2; pathView.style.width = w + 'px'; pathView.style.height = h + 'px'; }
+  c.setTransform(2, 0, 0, 2, 0, 0); c.clearRect(0, 0, w, h);
+  for (const [who, on, col] of [['em', S.emAuto, '#1aff66'], ['tg', S.tgAuto, '#ff4059']]) {
+    if (!on) continue;
+    c.strokeStyle = c.fillStyle = col; c.lineWidth = 1.5; c.globalAlpha = 0.6; c.beginPath();
+    for (let i = 0; i <= 160; i++) { const q = pathPoint(who, simTime + i / 160 * S[who + 'Loop']); c.lineTo(q[0] * w, (1 - q[1]) * h); }
+    c.stroke(); c.globalAlpha = 1; const q = pathPoint(who, simTime); c.beginPath(); c.arc(q[0] * w, (1 - q[1]) * h, 4, 0, 7); c.fill();
+  }
+}
 
 // Obstacles
 sec = section('Obstacles');
@@ -1310,6 +1464,11 @@ const meterBars = ['bass', 'lowmid', 'mid', 'high', 'vol', 'beat'].map(k => {
 muSub.appendChild(meter);
 slider(muSub, 'musicGain', 'Sensitivity', 0.3, 3, 0.05, 2);
 slider(muSub, 'musicSmooth', 'Smoothness', 0, 1, 0.05, 2, 'Low = snappy and twitchy. High = flowing.');
+toggle(muSub, 'splash', 'Splash on every note', 'Each note paints a stroke. Low notes near the bottom, high notes near the top.');
+const splashRow = slider(muSub, 'splashSize', 'Splash size', 0.3, 3, 0.1, 1);
+if (window.WakesCast) seg(muSub, 'spread', 'With several screens', [['all', 'Together'], ['turns', 'In turn'], ['bounce', 'Back & forth'], ['pitch', 'By pitch']]);
+if (window.WakesCast) { const n = document.createElement('div'); n.className = 'note';
+  n.textContent = 'In turn: each note moves to the next screen, in the order of the screen list. Back & forth: down the line and back. By pitch: bass on the first screen, high notes on the last. The fountain and other music effects follow too.'; muSub.appendChild(n); }
 const rh = document.createElement('div'); rh.className = 'note'; rh.style.marginTop = '6px';
 rh.textContent = 'What the music moves: pick a band for each, and how strongly.'; muSub.appendChild(rh);
 const BAND_OPTS = [['off', 'Off'], ['bass', 'Bass'], ['lowmid', 'Low-mid'], ['mid', 'Mid'], ['high', 'High'], ['vol', 'Volume'], ['beat', 'Beat']];
@@ -1366,6 +1525,9 @@ function visibility() {
   waveEqRow.classList.toggle('hidden', +S.wave !== 5);
   emEq.classList.toggle('hidden', !S.emAuto);
   tgEq.classList.toggle('hidden', !S.tgAuto);
+  emPathUi(); tgPathUi();
+  pathView.classList.toggle('hidden', !S.emAuto && !S.tgAuto); pathNote.classList.toggle('hidden', !S.emAuto && !S.tgAuto);
+  splashRow.classList.toggle('hidden', !S.splash);
   obSub.classList.toggle('hidden', !S.obstacles);
   muSub.classList.toggle('hidden', !S.music);
 }
@@ -1378,10 +1540,45 @@ function syncAll() { for (const k in binders) binders[k](); visibility(); applyU
 function changed(key) {
   persist(); syncAll(); refreshChips();
   if (key === 'quality') { initGrids(); }
+  if (key === 'spread' && S.spread !== 'all' && !S.splash) { S.splash = true; syncAll(); }
   if (key === 'music' || key === 'musicSrc') { audioStop(); if (S.music) audioStart(); }
   if (key === 'obstacles' || key.startsWith('topo')) updateTopo();
 }
 $('btnReset').onclick = () => { S = Object.assign({}, DEF); syncAll(); persist(); refreshChips(); initGrids(); toast('Settings reset'); };
+
+/* ---------------- My presets ---------------- */
+let mine = [];
+try { mine = JSON.parse(localStorage.getItem('ww-mine') || '[]'); if (!Array.isArray(mine)) mine = []; } catch (e) {}
+function saveMine() { try { localStorage.setItem('ww-mine', JSON.stringify(mine)); return true; } catch (e) { toast("Couldn't save, the storage is full"); return false; } }
+const snapshot = name => ({ name, s: Object.assign({}, S), em: [emUV.x, emUV.y], tg: [tgUV.x, tgUV.y] });
+function drawMine() {
+  const box = $('mineList'); box.innerHTML = '';
+  if (!mine.length) { const n = document.createElement('div'); n.className = 'note'; n.style.marginTop = '0'; n.textContent = 'Nothing saved yet. A preset keeps every setting, including the fountain, music and obstacles.'; box.append(n); }
+  mine.forEach((m, i) => {
+    const row = document.createElement('div'); row.className = 'mine';
+    const mk = (text, fn) => { const b = document.createElement('button'); b.textContent = text; b.onclick = () => fn(b); row.append(b); };
+    // Replacing and deleting ask for a second tap.
+    const sure = (text, fn) => b => { if (b.classList.contains('sure')) { fn(); return; } const was = b.textContent; b.classList.add('sure'); b.textContent = text; setTimeout(() => { b.classList.remove('sure'); b.textContent = was; }, 2500); };
+    mk(m.name, () => {
+      useSettings(Object.assign({}, DEF, upgrade(Object.assign({}, m.s)), { uiAlpha: S.uiAlpha, haptics: S.haptics }));   // these two belong to the phone, not the look
+      if (m.em) [emUV.x, emUV.y] = m.em; if (m.tg) [tgUV.x, tgUV.y] = m.tg; padHandles = true;
+      toast(m.name); buzz(12);
+    });
+    mk('Update', sure('Replace?', () => { const old = mine[i]; mine[i] = snapshot(m.name); if (saveMine()) toast('Updated ' + m.name); else mine[i] = old; drawMine(); }));
+    mk('Delete', sure('Delete?', () => { mine.splice(i, 1); saveMine(); drawMine(); }));
+    box.append(row);
+  });
+}
+$('mineSave').onclick = () => {
+  const name = $('mineName').value.trim() || 'Preset ' + (mine.length + 1);
+  if (mine.some(m => m.name === name)) { toast('That name is taken. Use Update, or pick another name'); return; }
+  mine.push(snapshot(name)); if (!saveMine()) mine.pop(); else { $('mineName').value = ''; $('mineName').blur(); toast('Saved ' + name); buzz(12); }
+  drawMine();
+};
+[...$('sheetTabs').children].forEach(b => b.onclick = () => {
+  [...$('sheetTabs').children].forEach(x => { x.classList.toggle('sel', x === b); $(x.dataset.t).classList.toggle('hidden', x !== b); });
+});
+drawMine();
 
 /* ---------------- Save picture ---------------- */
 function pictureName() {
@@ -1418,6 +1615,10 @@ function mainScreen() {
   for (const [id, s] of screens) { if (s.sid && s.sid === mainSid) return { id, s }; if (!first && s.w) first = { id, s }; }
   return first;
 }
+// Screens in the order they stand, left to right. Kept by each screen's own id, so a reconnect goes back to its place.
+let lineSids = [];
+const screenLine = () => [...screens.keys()].sort((a, b) => lineSids.indexOf(screens.get(a).sid) - lineSids.indexOf(screens.get(b).sid) || a - b);
+function moveUp(sid) { const ids = screenLine().map(id => screens.get(id).sid), i = ids.indexOf(sid); if (i > 0) { [ids[i - 1], ids[i]] = [ids[i], ids[i - 1]]; lineSids = ids.concat(lineSids.filter(x => !ids.includes(x))); drawScreens(); buzz(10); } }
 const screenAspect = () => { const m = mainScreen(); return m && m.s.w ? Math.max(0.3, Math.min(3.4, m.s.w / m.s.h)) : 0.75; };
 try { castSide = localStorage.getItem('ww-side') === '1'; } catch (e) {}
 const castSend = m => { if (castLive) CAST.send(JSON.stringify(m)); };
@@ -1489,7 +1690,11 @@ function padFrame() {
   const g = castSide ? [-grav.y, grav.x] : [grav.x, grav.y], gs = g.map(v => v.toFixed(2)).join();
   if (S.tilt && gs !== lastTilt) { lastTilt = gs; m.g = g.map(v => +v.toFixed(3)); }
   const audio = S.music && auState === 'running';
-  if (audio || lastAudio) m.a = ['bass', 'lowmid', 'mid', 'high', 'vol', 'beat'].map(k => +AU[k].toFixed(3));
+  if (audio || lastAudio) {
+    const line = screenLine();
+    if (S.spread === 'all' || line.length < 2) m.a = ['bass', 'lowmid', 'mid', 'high', 'vol', 'beat'].map(k => +AU[k].toFixed(3));
+    else line.forEach((id, k) => CAST.sendTo(id, JSON.stringify({ t: 'f', a: audioFor(k, line.length).map(v => +v.toFixed(3)) })));
+  }
   lastAudio = audio;
   // One clock for all screens keeps rainbow colours and the fountain's rhythm in step.
   if (!paused) simTime += S.dt * (1 + mod('speed') * 2) * 60 * Math.min(0.1, (now - clockAt) / 1000);
@@ -1563,7 +1768,7 @@ function castRefresh(force) {
   $('castQr').classList.toggle('hidden', !url); $('castUrl').classList.toggle('hidden', !url);
   $('castMore').classList.toggle('hidden', !url || !castLive); drawScreens();
   $('castSideRow').classList.toggle('hidden', !castLive); $('castStop').classList.toggle('hidden', !url);
-  $('castStatus').textContent = castLive ? (screens.size === 1 ? 'Connected. ' : screens.size + ' screens connected. Tap the one that sets the touchpad shape and saves pictures. ')
+  $('castStatus').textContent = castLive ? (screens.size === 1 ? 'Connected. ' : screens.size + ' screens connected. Tap the one that sets the touchpad shape and saves pictures. Use the arrows to match how they stand, left to right. ')
     + ([...screens.values()].some(s => s.fps && s.fps < 30) ? 'If one stutters, lower Settings › Quality.' : '')
     : url ? "Scan this with the tablet's camera, or type the address into its browser. Both must be on the same Wi-Fi, or join the tablet to this phone's hotspot."
     : 'Connect this phone to Wi-Fi, or turn on its hotspot. This panel will continue by itself.';
@@ -1571,16 +1776,22 @@ function castRefresh(force) {
 function drawScreens() {
   const box = $('castList'), main = mainScreen(); box.classList.toggle('hidden', !castLive);
   const names = {};
-  const rows = [...screens].map(([id, s]) => {
+  const rows = screenLine().map(id => {
+    const s = screens.get(id);
     const base = s.name || 'Screen'; names[base] = (names[base] || 0) + 1;
     return { id, sid: s.sid, sel: !!main && main.id === id, label: base + (names[base] > 1 ? ' ' + names[base] : ''), info: (s.w ? s.w + '×' + s.h : '') + (s.fps ? ' · ' + s.fps + ' fps' : '') };
   });
   while (box.children.length > rows.length) box.lastChild.remove();
   rows.forEach((r, i) => {   // rows are reused, so a refresh never swallows a tap
     let b = box.children[i];
-    if (!b) { b = document.createElement('button'); b.append(document.createElement('span'), document.createElement('small')); box.append(b); }
-    b.classList.toggle('sel', r.sel); b.children[0].textContent = r.label; b.children[1].textContent = r.info;
-    b.onclick = () => { mainSid = r.sid; padPts.clear(); drawScreens(); buzz(10); };
+    if (!b) {
+      b = document.createElement('div'); b.className = 'scr'; const pick = document.createElement('button'), up = document.createElement('button');
+      pick.append(document.createElement('span'), document.createElement('small')); up.textContent = '↑'; up.title = 'Move earlier'; b.append(pick, up); box.append(b);
+    }
+    const [pick, up] = b.children;
+    pick.classList.toggle('sel', r.sel); pick.children[0].textContent = (rows.length > 1 ? (i + 1) + ' · ' : '') + r.label; pick.children[1].textContent = r.info;
+    up.classList.toggle('hidden', rows.length < 2); up.disabled = i === 0; up.style.opacity = i ? 1 : 0.25; up.onclick = () => moveUp(r.sid);
+    pick.onclick = () => { mainSid = r.sid; padPts.clear(); drawScreens(); buzz(10); };
   });
 }
 window.__castClients = ids => {
@@ -1600,6 +1811,7 @@ window.__castMessage = (id, text) => {
   if (m.t === 'size' && m.w > 50 && m.h > 50) {
     s.w = Math.round(+m.w); s.h = Math.round(+m.h); s.sid = String(m.sid || '').slice(0, 40); s.name = String(m.name || '').slice(0, 24);
     if (!mainSid) mainSid = s.sid;
+    if (!lineSids.includes(s.sid)) lineSids.push(s.sid);
   }
   if (m.t === 'fps') s.fps = Math.round(+m.v) || 0;
   castRefresh();
@@ -1656,7 +1868,8 @@ function connectPhone() {
       if (m.p) m.p.forEach(remotePointer);
       if (m.g) { grav.x = m.g[0]; grav.y = m.g[1]; }
       if (m.a) { m.a.forEach((v, i) => remoteAU[i] = v); remoteAt = wsAt; }
-    } else if (m.t === 's') applyRemote(m.s, m.o);
+    } else if (m.t === 'n') playNote(m.n);
+    else if (m.t === 's') applyRemote(m.s, m.o);
     else if (m.t === 'h') { [emUV.x, emUV.y] = m.e; [tgUV.x, tgUV.y] = m.g; remoteDrag = m.d; }
     else if (m.t === 'c') remoteCommand(m);
   };
