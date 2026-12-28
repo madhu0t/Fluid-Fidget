@@ -8,7 +8,6 @@
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="Water Wakes">
-<script src="d3-delaunay.min.js"></script>
 <script src="qrcode.min.js"></script>
 <style>
   :root { --bg:#05080d; --panel:#111722; --line:#243042; --text:#e6edf5; --dim:#8a99ad; --accent:#2dd4bf; }
@@ -195,6 +194,7 @@
 </div>
 <input type="file" id="camIn" accept="image/*" capture="environment" hidden>
 <input type="file" id="galIn" accept="image/*" hidden>
+<input type="file" id="mapIn" accept="image/*" hidden>
 <div id="scrim"></div>
 <div id="sheet">
   <div class="grab"></div>
@@ -221,13 +221,45 @@ void main() { v_uv = a_position * 0.5 + 0.5; gl_Position = vec4(a_position, 0.0,
 <script id="sharedWallLogic" type="text/plain">
 uniform sampler2D u_topo;
 uniform int u_useTopo;
-float isObstacle(vec2 coord) { return (u_useTopo == 1 && texture(u_topo, coord).r > 0.5) ? 1.0 : 0.0; }
+// The obstacle map has one exact answer per grid cell, so a wall is never half open.
+bool solidCell(ivec2 c) { return u_useTopo == 1 && texelFetch(u_topo, clamp(c, ivec2(0), ivec2(u_res) - 1), 0).r > 0.5; }
+// Read one cell exactly. Smooth sampling would mix in a trace of the cell on the far side of a thin wall.
+vec4 cellAt(sampler2D tex, vec2 uv) { return texelFetch(tex, clamp(ivec2(floor(uv * u_res)), ivec2(0), ivec2(u_res) - 1), 0); }
+float isObstacle(vec2 coord) { return solidCell(ivec2(floor(coord * u_res))) ? 1.0 : 0.0; }
 float edgeCells(vec2 uv) { vec2 d = min(uv, 1.0 - uv) * u_res; return min(d.x, d.y); }
 float isWall(vec2 coord) {
     vec2 e = 1.0 / u_res;
     if (coord.x < e.x || coord.x > 1.0 - e.x || coord.y < e.y || coord.y > 1.0 - e.y) return 1.0;
-    if (u_useTopo == 1 && texture(u_topo, coord).r > 0.5) return 1.0;
-    return 0.0;
+    return isObstacle(coord);
+}
+// Blend of the neighbouring cells that hold water; solid cells never contribute.
+vec4 waterAt(sampler2D tex, vec2 cell) {
+    vec2 g = cell - 0.5, f = fract(g); ivec2 b = ivec2(floor(g)), top = ivec2(u_res) - 1;
+    vec4 sum = vec4(0.0); float w = 0.0;
+    for (int i = 0; i < 4; i++) {
+        ivec2 o = ivec2(i & 1, i >> 1), c = clamp(b + o, ivec2(0), top);
+        if (solidCell(c)) continue;
+        float k = (o.x == 1 ? f.x : 1.0 - f.x) * (o.y == 1 ? f.y : 1.0 - f.y);
+        sum += k * texelFetch(tex, c, 0); w += k;
+    }
+    return w > 1e-4 ? sum / w : vec4(0.0);
+}
+// Walk from one point (in cells) towards another and stop at the last water before a wall.
+vec2 walk(vec2 from, vec2 to) {
+    vec2 d = to - from, last = from; int n = int(ceil(length(d) / 0.5));
+    for (int i = 1; i <= min(n, 400); i++) {
+        vec2 q = from + d * (float(i) / float(n));
+        if (solidCell(ivec2(floor(q)))) return last;
+        last = q;
+    }
+    return last;
+}
+// Can a brush at a reach the cell at b, or is a wall in between?
+bool reaches(vec2 a, vec2 b) {
+    if (u_useTopo == 0) return true;
+    a *= u_res; b *= u_res;
+    if (solidCell(ivec2(floor(a))) || solidCell(ivec2(floor(b)))) return false;
+    return distance(walk(b, a), a) < 0.01;
 }
 </script>
 
@@ -264,6 +296,14 @@ void main() {
         outColor = (u_isDye == 1 && isObstacle(v_uv) < 0.5) ? fadeDye(texture(u_source, clamp(v_uv, e, 1.0 - e))) : vec4(0.0);
         return;
     }
+    if (u_useTopo == 1) {
+        // Trace back cell by cell: water can arrive from this side of a wall only, however fast it moves.
+        vec2 here = v_uv * u_res, d = -u_dt * cellAt(u_velocity, v_uv).xy;
+        float far = length(d); if (far > 60.0) d *= 60.0 / far;
+        vec4 q = waterAt(u_source, clamp(walk(here, here + d), vec2(1.5), u_res - 1.5));
+        outColor = clamp(u_isDye == 1 ? fadeDye(q) : q * u_dissipation, -5000.0, 5000.0);
+        return;
+    }
     vec2 texel = 1.0 / u_res;
     vec2 coord = v_uv - u_dt * texture(u_velocity, v_uv).xy * texel;
     if (isWall(coord) > 0.5) coord = v_uv;
@@ -277,10 +317,12 @@ void main() {
 precision highp float; precision highp sampler2D;
 in vec2 v_uv; out vec4 outColor;
 uniform sampler2D u_target; uniform vec2 u_scale; uniform vec3 u_color; uniform int u_paint;
-uniform vec2 u_point; uniform float u_radius; uniform int u_isVelocity;
+uniform vec2 u_point; uniform float u_radius; uniform int u_isVelocity; uniform vec2 u_res;
+//WALL
 void main() {
     vec2 p = (v_uv - u_point) * u_scale;
     float w = exp(-dot(p, p) / u_radius);
+    if (w < 0.004 || (u_useTopo == 1 && !reaches(u_point, v_uv))) w = 0.0;
     vec3 old = texture(u_target, v_uv).xyz;
     if (u_isVelocity == 1) { outColor = vec4(clamp(old + w * u_color, -500.0, 500.0), 1.0); return; }
     // Paint: the brush colour replaces what is underneath (like ink). Light: colours add up (like lamps, can go white).
@@ -295,15 +337,17 @@ in vec2 v_uv; out vec4 outColor;
 uniform sampler2D u_target; uniform vec2 u_scale; uniform vec3 u_color; uniform int u_paint;
 uniform vec2 u_emitterPos; uniform vec2 u_targetPos; uniform int u_type;
 uniform float u_size; uniform float u_radius; uniform float u_forceMult; uniform int u_isVelocity;
-float sdLine(vec2 p, vec2 a, vec2 b) { vec2 pa = p - a, ba = b - a; float h = clamp(dot(pa, ba) / dot(ba, ba), 0.0, 1.0); return length(pa - ba * h); }
+uniform vec2 u_res;
+//WALL
 void main() {
     vec2 p = v_uv * u_scale, eP = u_emitterPos * u_scale, tP = u_targetPos * u_scale;
-    float dist = 0.0;
-    if (u_type == 0) dist = length(p - eP);
-    else if (u_type == 1) dist = abs(length(p - eP) - u_size);
-    else if (u_type == 2) { vec2 dir = normalize(tP - eP + vec2(0.0001)); vec2 perp = vec2(-dir.y, dir.x); dist = sdLine(p, eP + perp * u_size, eP - perp * u_size); }
-    else dist = max(0.0, length(p - eP) - u_size);
+    vec2 near = eP, off = p - eP; float r = length(off);   // near: the closest point of the fountain's shape
+    if (u_type == 1) near = eP + off / max(r, 1e-5) * u_size;
+    else if (u_type == 2) { vec2 dir = normalize(tP - eP + vec2(0.0001)); vec2 perp = vec2(-dir.y, dir.x); near = eP + perp * clamp(dot(off, perp), -u_size, u_size); }
+    else if (u_type == 3) near = eP + off * min(1.0, u_size / max(r, 1e-5));
+    float dist = length(p - near);
     float w = exp(-dist * dist / u_radius) * u_forceMult;
+    if (u_useTopo == 1 && (dist * dist > u_radius * 7.0 || !reaches(near / u_scale, v_uv))) w = 0.0;
     vec3 old = texture(u_target, v_uv).xyz;
     if (u_isVelocity == 1) { outColor = vec4(clamp(old + u_color * w, -500.0, 500.0), 1.0); return; }
     vec3 dye = (u_paint == 1) ? mix(old, u_color, clamp(w, 0.0, 1.0)) : old + u_color * w;
@@ -327,10 +371,12 @@ void main() {
 precision highp float; precision highp sampler2D;
 in vec2 v_uv; out vec4 outColor;
 uniform sampler2D u_velocity; uniform vec2 u_res;
+//WALL
 void main() {
     vec2 t = 1.0 / u_res;
-    float L = texture(u_velocity, v_uv - vec2(t.x, 0.0)).y, R = texture(u_velocity, v_uv + vec2(t.x, 0.0)).y;
-    float B = texture(u_velocity, v_uv - vec2(0.0, t.y)).x, T = texture(u_velocity, v_uv + vec2(0.0, t.y)).x;
+    if (isObstacle(v_uv) > 0.5) { outColor = vec4(0.0); return; }   // a wall cell sees both sides, so it must not carry swirl across
+    float L = cellAt(u_velocity, v_uv - vec2(t.x, 0.0)).y, R = cellAt(u_velocity, v_uv + vec2(t.x, 0.0)).y;
+    float B = cellAt(u_velocity, v_uv - vec2(0.0, t.y)).x, T = cellAt(u_velocity, v_uv + vec2(0.0, t.y)).x;
     outColor = vec4(0.5 * (R - L - T + B), 0.0, 0.0, 1.0);
 }
 </script>
@@ -341,20 +387,20 @@ in vec2 v_uv; out vec4 outColor;
 uniform sampler2D u_velocity; uniform sampler2D u_curl; uniform vec2 u_res; uniform float u_vorticity; uniform float u_dt;
 //WALL
 void main() {
-    vec2 vel = texture(u_velocity, v_uv).xy;
+    vec2 vel = cellAt(u_velocity, v_uv).xy;
     if (isWall(v_uv) > 0.1) { outColor = vec4(vel, 0.0, 1.0); return; }
     vec2 t = 1.0 / u_res;
-    float L = texture(u_curl, v_uv - vec2(t.x, 0.0)).x, R = texture(u_curl, v_uv + vec2(t.x, 0.0)).x;
-    float B = texture(u_curl, v_uv - vec2(0.0, t.y)).x, T = texture(u_curl, v_uv + vec2(0.0, t.y)).x;
-    float C = texture(u_curl, v_uv).x;
+    float L = cellAt(u_curl, v_uv - vec2(t.x, 0.0)).x, R = cellAt(u_curl, v_uv + vec2(t.x, 0.0)).x;
+    float B = cellAt(u_curl, v_uv - vec2(0.0, t.y)).x, T = cellAt(u_curl, v_uv + vec2(0.0, t.y)).x;
+    float C = cellAt(u_curl, v_uv).x;
     C = C / (1.0 + abs(C) / 40.0);
     vec2 force = 0.5 * vec2(abs(T) - abs(B), abs(R) - abs(L));
     force /= length(force) + 0.0001;
     force *= u_vorticity * C;
     force.y *= -1.0;
     force *= 1.0 / (1.0 + length(vel) / 150.0);
-    float nearObs = max(max(isObstacle(v_uv + vec2(2.0 * t.x, 0.0)), isObstacle(v_uv - vec2(2.0 * t.x, 0.0))),
-                        max(isObstacle(v_uv + vec2(0.0, 2.0 * t.y)), isObstacle(v_uv - vec2(0.0, 2.0 * t.y))));
+    float nearObs = 0.0;   // no added swirl within two cells of a wall
+    if (u_useTopo == 1) for (int y = -2; y <= 2; y++) for (int x = -2; x <= 2; x++) nearObs = max(nearObs, isObstacle(v_uv + vec2(x, y) * t));
     force *= smoothstep(1.5, 8.0, edgeCells(v_uv)) * (1.0 - nearObs);
     outColor = vec4(vel + force * u_dt, 0.0, 1.0);
 }
@@ -368,10 +414,10 @@ uniform sampler2D u_velocity; uniform vec2 u_res;
 void main() {
     vec2 t = 1.0 / u_res;
     vec2 uvL = v_uv - vec2(t.x, 0.0), uvR = v_uv + vec2(t.x, 0.0), uvB = v_uv - vec2(0.0, t.y), uvT = v_uv + vec2(0.0, t.y);
-    float L = texture(u_velocity, uvL).x * (1.0 - isWall(uvL));
-    float R = texture(u_velocity, uvR).x * (1.0 - isWall(uvR));
-    float B = texture(u_velocity, uvB).y * (1.0 - isWall(uvB));
-    float T = texture(u_velocity, uvT).y * (1.0 - isWall(uvT));
+    float L = cellAt(u_velocity, uvL).x * (1.0 - isWall(uvL));
+    float R = cellAt(u_velocity, uvR).x * (1.0 - isWall(uvR));
+    float B = cellAt(u_velocity, uvB).y * (1.0 - isWall(uvB));
+    float T = cellAt(u_velocity, uvT).y * (1.0 - isWall(uvT));
     outColor = vec4(0.5 * (R - L + T - B), 0.0, 0.0, 1.0);
 }
 </script>
@@ -398,12 +444,12 @@ uniform sampler2D u_pressure; uniform sampler2D u_divergence; uniform vec2 u_res
 void main() {
     vec2 t = 1.0 / u_res;
     vec2 uvL = v_uv - vec2(t.x, 0.0), uvR = v_uv + vec2(t.x, 0.0), uvB = v_uv - vec2(0.0, t.y), uvT = v_uv + vec2(0.0, t.y);
-    float pC = texture(u_pressure, v_uv).x;
-    float pL = mix(texture(u_pressure, uvL).x, pC, isWall(uvL));
-    float pR = mix(texture(u_pressure, uvR).x, pC, isWall(uvR));
-    float pB = mix(texture(u_pressure, uvB).x, pC, isWall(uvB));
-    float pT = mix(texture(u_pressure, uvT).x, pC, isWall(uvT));
-    float p = (pL + pR + pB + pT - texture(u_divergence, v_uv).x) * 0.25;
+    float pC = cellAt(u_pressure, v_uv).x;
+    float pL = mix(cellAt(u_pressure, uvL).x, pC, isWall(uvL));
+    float pR = mix(cellAt(u_pressure, uvR).x, pC, isWall(uvR));
+    float pB = mix(cellAt(u_pressure, uvB).x, pC, isWall(uvB));
+    float pT = mix(cellAt(u_pressure, uvT).x, pC, isWall(uvT));
+    float p = (pL + pR + pB + pT - cellAt(u_divergence, v_uv).x) * 0.25;
     outColor = vec4(clamp(p, -10000.0, 10000.0), 0.0, 0.0, 1.0);
 }
 </script>
@@ -418,12 +464,19 @@ void main() {
     if (wall > 0.95) { outColor = vec4(0.0); return; }
     vec2 t = 1.0 / u_res;
     vec2 uvL = v_uv - vec2(t.x, 0.0), uvR = v_uv + vec2(t.x, 0.0), uvB = v_uv - vec2(0.0, t.y), uvT = v_uv + vec2(0.0, t.y);
-    float pC = texture(u_pressure, v_uv).x;
-    float pL = mix(texture(u_pressure, uvL).x, pC, isWall(uvL));
-    float pR = mix(texture(u_pressure, uvR).x, pC, isWall(uvR));
-    float pB = mix(texture(u_pressure, uvB).x, pC, isWall(uvB));
-    float pT = mix(texture(u_pressure, uvT).x, pC, isWall(uvT));
-    vec2 vel = texture(u_velocity, v_uv).xy - 0.5 * vec2(pR - pL, pT - pB);
+    float pC = cellAt(u_pressure, v_uv).x;
+    float pL = mix(cellAt(u_pressure, uvL).x, pC, isWall(uvL));
+    float pR = mix(cellAt(u_pressure, uvR).x, pC, isWall(uvR));
+    float pB = mix(cellAt(u_pressure, uvB).x, pC, isWall(uvB));
+    float pT = mix(cellAt(u_pressure, uvT).x, pC, isWall(uvT));
+    vec2 vel = cellAt(u_velocity, v_uv).xy - 0.5 * vec2(pR - pL, pT - pB);
+    if (u_useTopo == 1) {   // whatever still points into a wall is removed, sliding along it is kept
+        if (isWall(uvL) > 0.5) vel.x = max(vel.x, 0.0);
+        if (isWall(uvR) > 0.5) vel.x = min(vel.x, 0.0);
+        if (isWall(uvB) > 0.5) vel.y = max(vel.y, 0.0);
+        if (isWall(uvT) > 0.5) vel.y = min(vel.y, 0.0);
+        if (max(max(isObstacle(uvL), isObstacle(uvR)), max(isObstacle(uvB), isObstacle(uvT))) > 0.5) vel *= 0.97;   // walls rub a little
+    }
     vel *= clamp(1.0 - wall, 0.0, 1.0);
     float speed = length(vel);
     vel *= 1.0 - 0.04 * smoothstep(220.0, 500.0, speed);
@@ -439,12 +492,14 @@ in vec2 v_uv; out vec4 outColor;
 uniform sampler2D u_density; uniform vec2 u_res; uniform vec2 u_scale;
 uniform float u_edgeSharpness; uniform int u_cleanMode; uniform float u_dyeExposure;
 uniform int u_showMarkers; uniform vec2 u_emPos; uniform vec2 u_tgPos;
+uniform sampler2D u_look; uniform float u_wallShow;
 //WALL
-float hAt(vec2 uv) { vec3 c = texture(u_density, uv).rgb; return max(c.r, max(c.g, c.b)); }
+vec3 dyeAt(vec2 uv) { return u_useTopo == 1 ? waterAt(u_density, uv * u_res).rgb : texture(u_density, uv).rgb; }
+float hAt(vec2 uv) { vec3 c = dyeAt(uv); return max(c.r, max(c.g, c.b)); }
 void main() {
     vec2 texel = 1.0 / u_res;
-    vec3 c = texture(u_density, v_uv).rgb;
-    float wallPresence = isObstacle(v_uv);
+    vec3 c = dyeAt(v_uv);
+    float wallPresence = u_useTopo == 1 ? texture(u_look, v_uv).r : 0.0;
     vec3 finalColor;
     if (u_cleanMode == 1) {
         finalColor = c * u_dyeExposure;
@@ -460,7 +515,7 @@ void main() {
         vec2 grad = vec2(hR - hL, hU - hD);
         vec3 n = normalize(vec3(-grad * 4.0 * sh, 1.0));
 
-        vec3 dye = texture(u_density, v_uv - n.xy * 0.004 * sh).rgb * u_dyeExposure;
+        vec3 dye = dyeAt(v_uv - n.xy * 0.004 * sh) * u_dyeExposure;
         float dh = max(dye.r, max(dye.g, dye.b));
 
         vec3 R = reflect(vec3(0.0, 0.0, -1.0), n);
@@ -477,7 +532,7 @@ void main() {
         body = mix(body, body * 0.55 + dye * 0.45, smoothstep(0.35, 1.0, dh)); // keep saturated dye rich
         finalColor = body + skyLight * fres + glint * vec3(1.0, 0.97, 0.9);
     }
-    if (wallPresence > 0.5) finalColor = finalColor * 0.15 + vec3(0.13, 0.17, 0.23);
+    finalColor = mix(finalColor, vec3(0.72, 0.78, 0.86) * u_wallShow, wallPresence);
 
     if (u_showMarkers == 1) {
         vec2 p = v_uv * u_scale, emP = u_emPos * u_scale, tgP = u_tgPos * u_scale;
@@ -522,7 +577,7 @@ const DEF = {
   tgPath: 'leftright', tgW: 0.6, tgH: 0.3, tgCX: 0.5, tgCY: 0.7, tgLoop: 8, tgEase: 0,
   splash: false, splashSize: 1.0, spread: 'all',
   photoKeep: true, photoTilt: false,
-  obstacles: false, topoMode: 'voronoi', topoDensity: 8, topoJitter: 60
+  obstacles: false, mapFit: 'contain', mapInvert: false, mapCut: 0.5, mapShow: 0.3
 };
 const PRESETS = {
   'Water wakes': { clean: false, denDiss: 0.995 },
@@ -585,7 +640,7 @@ else if (canRender(gl.RGBA32F, gl.FLOAT)) FMT = { i: gl.RGBA32F, t: gl.FLOAT, li
 if (!FMT) { fatal("This phone's graphics chip can't render to floating-point textures, which the fluid simulation needs."); return; }
 
 let W = 0, H = 0;           // simulation grid
-let velocity, density, pressure, divergence, curlTex, texTopo;
+let velocity, density, pressure, divergence, curlTex, texTopo, texLook;
 const allTex = [];
 function createTex(intFmt, type, w, h, linear) {
   const t = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, t);
@@ -608,7 +663,8 @@ function allocate() {
   while (allTex.length) gl.deleteTexture(allTex.pop());
   velocity = double(); density = double(); pressure = double();
   divergence = single(); curlTex = single();
-  texTopo = createTex(gl.RGBA8, gl.UNSIGNED_BYTE, W, H, true);
+  texTopo = createTex(gl.RGBA8, gl.UNSIGNED_BYTE, W, H, false);
+  texLook = createTex(gl.RGBA8, gl.UNSIGNED_BYTE, 1, 1, true);
   gl.bindFramebuffer(gl.FRAMEBUFFER, null);
 }
 
@@ -643,31 +699,92 @@ function initGrids() {
   if (photoActive && photoImg) applyPhoto();
 }
 
-/* ---------------- Obstacles (Voronoi / Delaunay walls) ---------------- */
-// The pattern comes from a seed and grid positions, so every connected screen draws the same one.
-var topoSeed = Math.floor(Math.random() * 1e6);
-function topoRandom(i, j, k) { const v = Math.sin(i * 127.1 + j * 311.7 + k * 74.7 + topoSeed * 0.137) * 43758.5453; return (v - Math.floor(v)) * 2 - 1; }
+/* ---------------- Obstacle map ----------------
+   A picture decides where the walls are: white is solid, black (or transparent) is open water. */
+let mapSrc = '', mapImg = null, mapId = '', mapSolid = 0;   // no picture yet: a small example map is used
+const MAP_SIDE = 1024;
+function exampleMap() {
+  const c = document.createElement('canvas'); c.width = c.height = 600; const x = c.getContext('2d');
+  x.fillStyle = '#000'; x.fillRect(0, 0, 600, 600); x.fillStyle = x.strokeStyle = '#fff'; x.lineCap = 'round'; x.lineWidth = 26;
+  x.beginPath(); x.arc(300, 300, 120, 0.5, 5.8); x.stroke();
+  for (const [a, b, d] of [[110, 110, 38], [490, 110, 38], [110, 490, 38], [490, 490, 38], [300, 60, 24], [300, 540, 24]]) { x.beginPath(); x.arc(a, b, d, 0, 7); x.fill(); }
+  return c;
+}
 function updateTopo() {
-  const c = document.createElement('canvas'); c.width = W; c.height = H;
-  const ctx = c.getContext('2d');
-  ctx.fillStyle = 'black'; ctx.fillRect(0, 0, W, H);
-  if (S.obstacles && window.d3 && d3.Delaunay) {
-    const rs = Math.min(W, H) / 256;
-    const spacing = (24 - S.topoDensity) * 2 * rs;
-    const jit = (S.topoJitter / 100) * spacing * 0.8;
-    const pts = [];
-    for (let i = -1; i * spacing <= W + spacing; i++) for (let j = -1; j * spacing <= H + spacing; j++)
-      pts.push([i * spacing + topoRandom(i, j, 0) * jit, j * spacing + topoRandom(i, j, 1) * jit]);
-    const del = d3.Delaunay.from(pts);
-    ctx.strokeStyle = 'white'; ctx.lineWidth = 3 * rs; ctx.filter = `blur(${1.5 * rs}px)`;
-    ctx.beginPath();
-    if (S.topoMode === 'voronoi') del.voronoi([-spacing, -spacing, W + spacing, H + spacing]).render(ctx); else del.render(ctx);
-    ctx.stroke(); ctx.filter = 'none';
+  if (!S.obstacles) return;
+  const K = Math.max(1, Math.min(4, Math.floor(2048 / Math.max(W, H)))), cw = W * K, ch = H * K;
+  const c = document.createElement('canvas'); c.width = cw; c.height = ch;
+  const ctx = c.getContext('2d', { willReadFrequently: true }), img = mapImg || exampleMap();
+  const iw = img.naturalWidth || img.width, ih = img.naturalHeight || img.height;
+  let dw = cw, dh = ch;
+  if (S.mapFit !== 'stretch') { const k = (S.mapFit === 'cover' ? Math.max : Math.min)(cw / iw, ch / ih); dw = iw * k; dh = ih * k; }
+  ctx.imageSmoothingQuality = 'high'; ctx.drawImage(img, (cw - dw) / 2, (ch - dh) / 2, dw, dh);
+  const px = ctx.getImageData(0, 0, cw, ch), d = px.data, count = new Uint8Array(W * H);
+  for (let y = 0; y < ch; y++) for (let x = 0; x < cw; x++) {
+    const i = (y * cw + x) * 4;
+    let v = (d[i] * 0.299 + d[i + 1] * 0.587 + d[i + 2] * 0.114) / 255;
+    v = (S.mapInvert ? 1 - v : v) * d[i + 3] / 255;       // transparent is always open water
+    if (v > S.mapCut) count[((y / K) | 0) * W + ((x / K) | 0)]++;
+    d[i] = d[i + 1] = d[i + 2] = Math.max(0, Math.min(1, (v - S.mapCut) * 5 + 0.5)) * 255; d[i + 3] = 255;
   }
-  gl.bindTexture(gl.TEXTURE_2D, texTopo);
-  gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
-  gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, gl.RGBA, gl.UNSIGNED_BYTE, c);
-  gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+  // A cell is solid when an eighth of it is white, so thin lines survive without gaps.
+  const wall = new Uint8Array(W * H), need = K * K / 8;
+  for (let i = 0; i < wall.length; i++) wall[i] = count[i] >= need ? 1 : 0;
+  sealWalls(wall);
+  const data = new Uint8Array(W * H * 4); let n = 0;
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) if (wall[y * W + x]) { data[((H - 1 - y) * W + x) * 4] = 255; n++; }
+  mapSolid = n / wall.length;
+  gl.activeTexture(gl.TEXTURE0);
+  gl.bindTexture(gl.TEXTURE_2D, texTopo); gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, W, H, gl.RGBA, gl.UNSIGNED_BYTE, data);
+  ctx.putImageData(px, 0, 0);
+  gl.bindTexture(gl.TEXTURE_2D, texLook); gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, c); gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+  window.__wall = wall;
+}
+// Two walls that only touch at a corner would let water squeeze through, so the corner is filled.
+// Specks of water too small to simulate are filled as well.
+function sealWalls(a) {
+  for (let again = true, pass = 0; again && pass < 50; pass++) {
+    again = false;
+    for (let y = 0; y < H - 1; y++) for (let x = 0; x < W - 1; x++) {
+      const i = y * W + x, p = a[i], q = a[i + 1], r = a[i + W], s = a[i + W + 1];
+      if (p && s && !q && !r) { a[i + 1] = 1; again = true; } else if (q && r && !p && !s) { a[i] = 1; again = true; }
+    }
+  }
+  const seen = new Uint8Array(a.length), stack = [];
+  for (let k = 0; k < a.length; k++) {
+    if (a[k] || seen[k]) continue;
+    const part = []; stack.push(k); seen[k] = 1;
+    while (stack.length) {
+      const i = stack.pop(), x = i % W; part.push(i);
+      for (const j of [x > 0 ? i - 1 : -1, x < W - 1 ? i + 1 : -1, i - W, i + W]) if (j >= 0 && j < a.length && !a[j] && !seen[j]) { seen[j] = 1; stack.push(j); }
+    }
+    if (part.length < 8) for (const i of part) a[i] = 1;
+  }
+}
+// Use a stored map ('' = the example). Resolves once it is in place.
+function setMap(src, id) {
+  return new Promise(done => {
+    const use = img => { mapImg = img; mapSrc = src; mapId = id; updateTopo(); done(true); };
+    if (!src) { use(null); return; }
+    const img = new Image(); img.onload = () => use(img); img.onerror = () => done(false); img.src = src;
+  });
+}
+function keepMap() { if (DISPLAY) return; try { localStorage.setItem('ww-map', mapSrc); } catch (e) { toast('Map is in use, but too big to remember'); } }
+function castMap(only) { const m = { t: 'c', c: 'map', v: mapSrc, id: mapId }; if (!castLive) return; if (only) CAST.sendTo(only, JSON.stringify(m)); else castSend(m); }
+function pickMap(file) {
+  const url = URL.createObjectURL(file), img = new Image();
+  img.onerror = () => { URL.revokeObjectURL(url); toast("Couldn't open that picture"); };
+  img.onload = async () => {
+    const k = Math.min(1, MAP_SIDE / Math.max(img.naturalWidth, img.naturalHeight)), c = document.createElement('canvas');
+    c.width = Math.max(1, Math.round(img.naturalWidth * k)); c.height = Math.max(1, Math.round(img.naturalHeight * k));
+    const x = c.getContext('2d'); x.imageSmoothingQuality = 'high'; x.drawImage(img, 0, 0, c.width, c.height); URL.revokeObjectURL(url);
+    let src = c.toDataURL('image/png');
+    if (src.length > 700000) { x.globalCompositeOperation = 'destination-over'; x.fillStyle = S.mapInvert ? '#fff' : '#000'; x.fillRect(0, 0, c.width, c.height); src = c.toDataURL('image/jpeg', 0.9); }
+    S.obstacles = true; await setMap(src, String(Date.now())); changed('obstacles'); keepMap(); castMap();
+    toast(mapSolid > 0.9 ? 'Nearly everything is solid. Try Invert' : mapSolid < 0.002 ? 'No walls found. Try Invert or lower the white level' : 'Obstacle map loaded'); buzz(12);
+  };
+  img.src = url;
 }
 
 /* ---------------- Colour helpers ---------------- */
@@ -906,12 +1023,12 @@ function splat(x, y, dx, dy, rgb, pmod) {
   const rad = S.radius * pmod, mode = +S.brushMode;
   if (mode === 0 || mode === 2) {
     run('fSplat', { u_target: ['i', 0], u_scale: ['2f', scaleX, scaleY], u_point: ['2f', x / W, y / H],
-      u_color: ['3f', dx * S.force * (1 + mod('push') * 2), dy * S.force * (1 + mod('push') * 2), 0], u_radius: ['f', rad], u_isVelocity: ['i', 1] }, [velocity.read.tex], velocity.write);
+      u_color: ['3f', dx * S.force * (1 + mod('push') * 2), dy * S.force * (1 + mod('push') * 2), 0], u_radius: ['f', rad], u_isVelocity: ['i', 1], ...wallUni() }, [velocity.read.tex, velocity.read.tex, velocity.read.tex, texTopo], velocity.write);
     velocity.swap();
   }
   if (mode === 0 || mode === 1) {
     run('fSplat', { u_target: ['i', 0], u_scale: ['2f', scaleX, scaleY], u_point: ['2f', x / W, y / H],
-      u_color: ['3f', rgb[0], rgb[1], rgb[2]], u_radius: ['f', rad], u_isVelocity: ['i', 0], u_paint: ['i', S.mixMode === 'paint' ? 1 : 0] }, [density.read.tex], density.write);
+      u_color: ['3f', rgb[0], rgb[1], rgb[2]], u_radius: ['f', rad], u_isVelocity: ['i', 0], u_paint: ['i', S.mixMode === 'paint' ? 1 : 0], ...wallUni() }, [density.read.tex, density.read.tex, density.read.tex, texTopo], density.write);
     density.swap();
   }
 }
@@ -1067,10 +1184,12 @@ function runEmitter(dt) {
   const vX = dx / d * force * dt * 60, vY = dy / d * force * dt * 60;
   const rgb = fountainColor(fm);
   const u = { u_target: ['i', 0], u_scale: ['2f', scaleX, scaleY], u_emitterPos: ['2f', ex, ey], u_targetPos: ['2f', tx, ty],
-    u_type: ['i', +S.emType], u_size: ['f', S.emSize + mod('emSize') * 0.3], u_radius: ['f', 0.0002], u_forceMult: ['f', fm] };
-  run('fEmitter', Object.assign({}, u, { u_color: ['3f', vX / 60, vY / 60, 0], u_isVelocity: ['i', 1] }), [velocity.read.tex], velocity.write); velocity.swap();
-  run('fEmitter', Object.assign({}, u, { u_color: ['3f', rgb[0], rgb[1], rgb[2]], u_isVelocity: ['i', 0], u_paint: ['i', S.mixMode === 'paint' ? 1 : 0] }), [density.read.tex], density.write); density.swap();
+    u_type: ['i', +S.emType], u_size: ['f', S.emSize + mod('emSize') * 0.3], u_radius: ['f', 0.0002], u_forceMult: ['f', fm], ...wallUni() };
+  run('fEmitter', Object.assign({}, u, { u_color: ['3f', vX / 60, vY / 60, 0], u_isVelocity: ['i', 1] }), [velocity.read.tex, velocity.read.tex, velocity.read.tex, texTopo], velocity.write); velocity.swap();
+  run('fEmitter', Object.assign({}, u, { u_color: ['3f', rgb[0], rgb[1], rgb[2]], u_isVelocity: ['i', 0], u_paint: ['i', S.mixMode === 'paint' ? 1 : 0] }), [density.read.tex, density.read.tex, density.read.tex, texTopo], density.write); density.swap();
 }
+
+const wallUni = () => ({ u_topo: ['i', 3], u_useTopo: ['i', S.obstacles ? 1 : 0], u_res: ['2f', W, H] });
 
 /* ---------------- Simulation step ---------------- */
 let fadeFrames = 0;
@@ -1086,7 +1205,7 @@ function step() {
   const dt = S.dt * (1 + mod('speed') * 2); if (dt <= 0) return;
   simTime += dt;
   runEmitter(dt);
-  const wall = { u_topo: ['i', 3], u_useTopo: ['i', S.obstacles ? 1 : 0], u_res: ['2f', W, H] };
+  const wall = wallUni();
 
   run('fAdvect', Object.assign({ u_velocity: ['i', 0], u_source: ['i', 0], u_isDye: ['i', 0], u_dt: ['f', dt], u_dissipation: ['f', S.velDiss] }, wall),
     [velocity.read.tex, velocity.read.tex, velocity.read.tex, texTopo], velocity.write); velocity.swap();
@@ -1106,8 +1225,10 @@ function step() {
     run('fClear', { u_tex: ['i', 0], u_value: ['f', 0.85] }, [velocity.read.tex], velocity.write); velocity.swap();
   }
 
-  run('fCurl', { u_velocity: ['i', 0], u_res: ['2f', W, H] }, [velocity.read.tex], curlTex);
-  run('fVorticity', Object.assign({ u_velocity: ['i', 0], u_curl: ['i', 1], u_vorticity: ['f', Math.min(60, S.vort + mod('vort') * 40)], u_dt: ['f', dt] }, wall),
+  run('fCurl', Object.assign({ u_velocity: ['i', 0] }, wall), [velocity.read.tex, velocity.read.tex, velocity.read.tex, texTopo], curlTex);
+  let swirl = Math.min(60, S.vort + mod('vort') * 40);
+  if (S.obstacles) swirl = Math.min(swirl, 0.75 / dt);   // around walls, swirl may not add more energy per frame than the water can lose
+  run('fVorticity', Object.assign({ u_velocity: ['i', 0], u_curl: ['i', 1], u_vorticity: ['f', swirl], u_dt: ['f', dt] }, wall),
     [velocity.read.tex, curlTex.tex, curlTex.tex, texTopo], velocity.write); velocity.swap();
   run('fDivergence', Object.assign({ u_velocity: ['i', 0] }, wall), [velocity.read.tex, velocity.read.tex, velocity.read.tex, texTopo], divergence);
   run('fClear', { u_tex: ['i', 0], u_value: ['f', 0.8] }, [pressure.read.tex], pressure.write); pressure.swap();
@@ -1122,10 +1243,10 @@ function step() {
 let hideMarkers = false;
 function render() {
   run('fRender', {
-    u_density: ['i', 0], u_topo: ['i', 3], u_useTopo: ['i', S.obstacles ? 1 : 0], u_res: ['2f', W, H], u_scale: ['2f', scaleX, scaleY],
+    u_density: ['i', 0], u_look: ['i', 4], u_wallShow: ['f', S.mapShow], ...wallUni(), u_scale: ['2f', scaleX, scaleY],
     u_edgeSharpness: ['f', S.sharp * (1 + mod('shine') * 2)], u_cleanMode: ['i', S.clean ? 1 : 0], u_dyeExposure: ['f', S.exposure * (1 + mod('exposure') * 1.5)],
     u_showMarkers: ['i', (S.emitter && S.showHandles && !hideMarkers && !focusMode && (!DISPLAY || remoteDrag)) ? 1 : 0], u_emPos: ['2f', emUV.x, emUV.y], u_tgPos: ['2f', tgUV.x, tgUV.y]
-  }, [density.read.tex, density.read.tex, density.read.tex, texTopo], null);
+  }, [density.read.tex, density.read.tex, density.read.tex, texTopo, texLook], null);
 }
 
 let paused = false;
@@ -1464,14 +1585,19 @@ function drawPaths() {
 
 // Obstacles
 sec = section('Obstacles');
-toggle(sec, 'obstacles', 'Obstacle walls');
+toggle(sec, 'obstacles', 'Obstacle map', 'A picture sets the walls: white is solid, black is open water.');
 const obSub = document.createElement('div'); obSub.className = 'sub'; sec.appendChild(obSub);
-seg(obSub, 'topoMode', 'Pattern', [['voronoi', 'Cells'], ['delaunay', 'Triangles']]);
-slider(obSub, 'topoDensity', 'Density', 4, 16, 1, 0);
-slider(obSub, 'topoJitter', 'Randomness %', 0, 100, 1, 0);
-const reroll = document.createElement('button'); reroll.textContent = 'New random pattern';
-reroll.style.cssText = 'background:#1a2331;border:1px solid var(--line);color:var(--text);border-radius:10px;padding:10px;font-size:13px';
-reroll.onclick = () => { topoSeed = Math.floor(Math.random() * 1e6); castDirty = true; updateTopo(); buzz(10); }; obSub.appendChild(reroll);
+const mapView = document.createElement('img'); mapView.style.cssText = 'align-self:center;max-width:100%;max-height:150px;border:1px solid var(--line);border-radius:10px;background:#000'; obSub.appendChild(mapView);
+const mapBtns = document.createElement('div'); mapBtns.style.cssText = 'display:flex;gap:10px'; obSub.appendChild(mapBtns);
+mapBtns.append(smallButton('Choose a picture', () => $('mapIn').click()), smallButton('Use the example', () => { setMap('', '').then(() => { keepMap(); castMap(); syncAll(); }); }));
+[...mapBtns.children].forEach(b => b.style.flex = '1');
+$('mapIn').addEventListener('change', e => { const f = e.target.files && e.target.files[0]; e.target.value = ''; if (f) pickMap(f); });
+seg(obSub, 'mapFit', 'Size', [['contain', 'Whole picture'], ['cover', 'Fill screen'], ['stretch', 'Stretch']]);
+toggle(obSub, 'mapInvert', 'Invert (black becomes the walls)');
+slider(obSub, 'mapCut', 'White level', 0.05, 0.95, 0.05, v => Math.round(v * 100) + '%', 'Anything brighter than this is solid. Lower it to include greys.');
+slider(obSub, 'mapShow', 'Wall brightness', 0, 1, 0.05, v => Math.round(v * 100) + '%', '0% hides the walls; the water still flows around them.');
+let mapShown = null;
+binders.__map = () => { if (mapShown === mapSrc) return; mapShown = mapSrc; mapView.src = mapSrc || exampleMap().toDataURL(); };
 
 // Quality
 sec = section('Music');
@@ -1542,7 +1668,7 @@ seg(sec, 'quality', 'Grid resolution', [[128, 'Low'], [192, 'Medium'], [256, 'Hi
 const qn = document.createElement('div'); qn.className = 'note'; qn.textContent = 'Lower it if the motion stutters or the phone gets warm. Changing it clears the screen.'; sec.appendChild(qn);
 
 const about = document.createElement('div'); about.className = 'note'; about.style.marginTop = '18px';
-about.textContent = 'Navier–Stokes fluid on the GPU (WebGL2). Obstacles use d3-delaunay (ISC licence).'; body.appendChild(about);
+about.textContent = 'Navier–Stokes fluid on the GPU (WebGL2).'; body.appendChild(about);
 
 function visibility() {
   pSub.classList.toggle('hidden', !S.usePressure);
@@ -1566,7 +1692,7 @@ function changed(key) {
   if (PATH_KEYS.includes(key)) showGuide();
   if (key === 'spread' && S.spread !== 'all' && !S.splash) { S.splash = true; syncAll(); }
   if (key === 'music' || key === 'musicSrc') { audioStop(); if (S.music) audioStart(); }
-  if (key === 'obstacles' || key.startsWith('topo')) updateTopo();
+  if (key === 'obstacles' || ['mapFit', 'mapInvert', 'mapCut'].includes(key)) updateTopo();
 }
 $('btnReset').onclick = () => { S = Object.assign({}, DEF); syncAll(); persist(); refreshChips(); initGrids(); toast('Settings reset'); };
 
@@ -1574,7 +1700,7 @@ $('btnReset').onclick = () => { S = Object.assign({}, DEF); syncAll(); persist()
 let mine = [];
 try { mine = JSON.parse(localStorage.getItem('ww-mine') || '[]'); if (!Array.isArray(mine)) mine = []; } catch (e) {}
 function saveMine() { try { localStorage.setItem('ww-mine', JSON.stringify(mine)); return true; } catch (e) { toast("Couldn't save, the storage is full"); return false; } }
-const snapshot = name => ({ name, s: Object.assign({}, S), em: [emUV.x, emUV.y], tg: [tgUV.x, tgUV.y] });
+const snapshot = name => ({ name, map: S.obstacles ? mapSrc : undefined, s: Object.assign({}, S), em: [emUV.x, emUV.y], tg: [tgUV.x, tgUV.y] });
 function drawMine() {
   const box = $('mineList'); box.innerHTML = '';
   if (!mine.length) { const n = document.createElement('div'); n.className = 'note'; n.style.marginTop = '0'; n.textContent = 'Nothing saved yet. A preset keeps every setting, including the fountain, music and obstacles.'; box.append(n); }
@@ -1586,6 +1712,7 @@ function drawMine() {
     mk(m.name, () => {
       useSettings(Object.assign({}, DEF, upgrade(Object.assign({}, m.s)), { uiAlpha: S.uiAlpha, haptics: S.haptics }));   // these two belong to the phone, not the look
       if (m.em) [emUV.x, emUV.y] = m.em; if (m.tg) [tgUV.x, tgUV.y] = m.tg; padHandles = true;
+      if (m.map !== undefined && m.map !== mapSrc) setMap(m.map, String(Date.now())).then(() => { keepMap(); castMap(); syncAll(); });
       toast(m.name); buzz(12);
     });
     mk('Update', sure('Replace?', () => { const old = mine[i]; mine[i] = snapshot(m.name); if (saveMine()) toast('Updated ' + m.name); else mine[i] = old; drawMine(); }));
@@ -1707,7 +1834,7 @@ pad.addEventListener('contextmenu', e => e.preventDefault());
 function sendHandles() { castSend({ t: 'h', e: [emUV.x, emUV.y], g: [tgUV.x, tgUV.y], d: !!padDrag }); }
 function padFrame() {
   const now = performance.now();
-  if (castDirty && now - lastState > 50) { castDirty = false; lastState = now; castSend({ t: 's', s: S, o: topoSeed }); }
+  if (castDirty && now - lastState > 50) { castDirty = false; lastState = now; castSend({ t: 's', s: S }); }
   if (padHandles) { padHandles = false; sendHandles(); }
   const m = { t: 'f' };
   if (padQ.length) { m.p = padQ; padQ = []; }
@@ -1772,9 +1899,9 @@ function castSnap() {
 // Everything a newly connected screen needs. Screens already running are left undisturbed.
 function castWelcome(id) {
   const to = m => CAST.sendTo(id, JSON.stringify(m));
-  to({ t: 's', s: S, o: topoSeed }); to({ t: 'h', e: [emUV.x, emUV.y], g: [tgUV.x, tgUV.y], d: false });
+  to({ t: 's', s: S }); to({ t: 'h', e: [emUV.x, emUV.y], g: [tgUV.x, tgUV.y], d: false });
   to({ t: 'c', c: 'pause', v: paused }); to({ t: 'f', c: simTime }); to({ t: 'c', c: 'who' });
-  lastTilt = ''; if (photoActive) castPhoto(id);
+  lastTilt = ''; castMap(id); if (photoActive) castPhoto(id);
 }
 function setCastLive(on) {
   if (on === castLive) return;
@@ -1856,9 +1983,8 @@ function countFrame() {
   frames++; const now = performance.now();
   if (now - framesAt > 2000) { if (ws && ws.readyState === 1) ws.send(JSON.stringify({ t: 'fps', v: frames * 1000 / (now - framesAt) })); frames = 0; framesAt = now; }
 }
-function applyRemote(n, seed) {
-  const q = S.quality, topo = ['obstacles', 'topoMode', 'topoDensity', 'topoJitter'].some(k => S[k] !== n[k]) || seed !== topoSeed;
-  if (Number.isFinite(seed)) topoSeed = seed;
+function applyRemote(n) {
+  const q = S.quality, topo = ['obstacles', 'mapFit', 'mapInvert', 'mapCut'].some(k => S[k] !== n[k]);
   if (PATH_KEYS.some(k => S[k] !== n[k])) showGuide();
   for (const k in DEF) if (typeof n[k] === typeof DEF[k]) S[k] = n[k];
   if (S.quality !== q) initGrids(); else if (topo) updateTopo();
@@ -1881,6 +2007,7 @@ function remoteCommand(m) {
     case 'fade': fadeOut(); break;
     case 'pause': paused = !!m.v; break;
     case 'who': sendSize(); break;
+    case 'map': if (typeof m.v === 'string' && (m.v === '' || m.v.startsWith('data:image/')) && m.v !== mapSrc) setMap(m.v, String(m.id)); break;
     case 'restore': if (photoImg) applyPhoto(); break;
     case 'photo':
       if (m.id === photoId || typeof m.v !== 'string' || !m.v.startsWith('data:image/')) break;
@@ -1900,7 +2027,7 @@ function connectPhone() {
       if (m.g) { grav.x = m.g[0]; grav.y = m.g[1]; }
       if (m.a) { m.a.forEach((v, i) => remoteAU[i] = v); remoteAt = wsAt; }
     } else if (m.t === 'n') playNote(m.n);
-    else if (m.t === 's') applyRemote(m.s, m.o);
+    else if (m.t === 's') applyRemote(m.s);
     else if (m.t === 'h') { [emUV.x, emUV.y] = m.e; [tgUV.x, tgUV.y] = m.g; remoteDrag = m.d; }
     else if (m.t === 'c') remoteCommand(m);
   };
@@ -1955,6 +2082,7 @@ window.addEventListener('resize', () => { clearTimeout(resizeT); resizeT = setTi
 
 syncAll(); refreshChips();
 initGrids();
+if (!DISPLAY) { let m = ''; try { m = localStorage.getItem('ww-map') || ''; } catch (e) {} if (m) setMap(m, 'kept').then(() => { syncAll(); castMap(); }); }
 poke();
 if (S.music && !DISPLAY) audioStart();
 startSecondScreen();
@@ -1973,7 +2101,8 @@ function probe() {
   gl.bindFramebuffer(gl.FRAMEBUFFER, null);
   return { vmax: +vmax.toFixed(1), vmean: +(vsum / (W * H)).toFixed(2), edgeVmax: +edgeV.toFixed(1), edgeDye: +(edge / ne).toFixed(4), innerDye: +(inner / ni).toFixed(4) };
 }
-window.__ww = { AU, probe, S, step, render, splat: (x, y, dx, dy) => splat(x, y, dx, dy, [0.2, 0.9, 0.8], 1), grav, get W() { return W; }, get H() { return H; }, FMT };
+function readCells(which) { const fb = which === 'dye' ? density.read : velocity.read, a = new Float32Array(W * H * 4); gl.bindFramebuffer(gl.FRAMEBUFFER, fb.fbo); gl.readPixels(0, 0, W, H, gl.RGBA, gl.FLOAT, a); gl.bindFramebuffer(gl.FRAMEBUFFER, null); return a; }
+window.__ww = { AU, probe, readCells, setMap, clearAll, emUV, tgUV, pause: v => { paused = v; }, S, step, render, splat: (x, y, dx, dy) => splat(x, y, dx, dy, [0.2, 0.9, 0.8], 1), grav, get W() { return W; }, get H() { return H; }, FMT };
 requestAnimationFrame(frame);
 })();
 </script>

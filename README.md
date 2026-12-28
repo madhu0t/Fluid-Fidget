@@ -10,7 +10,7 @@ the GPU solves the Navier–Stokes equations in real time (WebGL2).
 - Presets: Water wakes, Ink, Smoke, Calm pond, Chaos, Lava lamp
 - Fountain: an emitter with shapes (point, ring, disc, bar), rhythms (sine, strobe, heartbeat, custom equation)
   and auto-moving source and aim
-- Obstacles: Voronoi cells or Delaunay triangles that the fluid flows around
+- Obstacle map: any picture becomes walls (white is solid, black is open water), with fit, invert and white-level controls
 - Photo as dye: take a photo or pick one from the gallery and smudge it with your fingers
 - Focus mode: hide every control; two-finger double-tap or Back brings them back
 - Music: phone audio or microphone drives the fountain, swirl, speed, jitter, colours and more; equations can use bass, mid, high, beat
@@ -43,5 +43,4 @@ Every push to `main` makes GitHub Actions build two APKs and publish them under 
 
 ## Credits
 
-Obstacle patterns use [d3-delaunay](https://github.com/d3/d3-delaunay) (ISC), see `app/src/main/assets/d3-delaunay-LICENSE.txt`.
 QR codes use [qrcode-generator](https://github.com/kazuhikoarase/qrcode-generator) by Kazuhiko Arase (MIT).

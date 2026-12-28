@@ -138,7 +138,7 @@ class CastServer {
                 String page = new String(readAll(host.asset("index.html")), StandardCharsets.UTF_8)
                         .replaceFirst("<head>", "<head><script>window.WW_DISPLAY=true</script>");
                 reply(out, "200 OK", "text/html; charset=utf-8", page.getBytes(StandardCharsets.UTF_8)); return;
-            case "/d3-delaunay.min.js": case "/qrcode.min.js":
+            case "/qrcode.min.js":
                 reply(out, "200 OK", "text/javascript; charset=utf-8", readAll(host.asset(path.substring(1)))); return;
             default:
                 reply(out, "404 Not Found", "text/plain", new byte[0]);
