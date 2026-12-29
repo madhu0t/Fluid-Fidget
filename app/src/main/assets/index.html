@@ -222,7 +222,10 @@ void main() { v_uv = a_position * 0.5 + 0.5; gl_Position = vec4(a_position, 0.0,
 uniform sampler2D u_topo;
 uniform int u_useTopo;
 // The obstacle map has one exact answer per grid cell, so a wall is never half open.
-bool solidCell(ivec2 c) { return u_useTopo == 1 && texelFetch(u_topo, clamp(c, ivec2(0), ivec2(u_res) - 1), 0).r > 0.5; }
+// u_solid is the wall brightness: 1 = solid, 0 = open water, in between = porous (water seeps through).
+uniform float u_solid;
+float maskCell(ivec2 c) { return u_useTopo == 1 ? step(0.5, texelFetch(u_topo, clamp(c, ivec2(0), ivec2(u_res) - 1), 0).r) : 0.0; }
+bool solidCell(ivec2 c) { return u_solid > 0.995 && maskCell(c) > 0.5; }
 // Read one cell exactly. Smooth sampling would mix in a trace of the cell on the far side of a thin wall.
 vec4 cellAt(sampler2D tex, vec2 uv) { return texelFetch(tex, clamp(ivec2(floor(uv * u_res)), ivec2(0), ivec2(u_res) - 1), 0); }
 float isObstacle(vec2 coord) { return solidCell(ivec2(floor(coord * u_res))) ? 1.0 : 0.0; }
@@ -232,6 +235,8 @@ float isWall(vec2 coord) {
     if (coord.x < e.x || coord.x > 1.0 - e.x || coord.y < e.y || coord.y > 1.0 - e.y) return 1.0;
     return isObstacle(coord);
 }
+// How open a cell is to flow: 1 = water, 0 = wall or frame.
+float openAt(vec2 uv) { return (1.0 - isWall(uv)) * (1.0 - maskCell(ivec2(floor(uv * u_res))) * u_solid); }
 // Blend of the neighbouring cells that hold water; solid cells never contribute.
 vec4 waterAt(sampler2D tex, vec2 cell) {
     vec2 g = cell - 0.5, f = fract(g); ivec2 b = ivec2(floor(g)), top = ivec2(u_res) - 1;
@@ -323,6 +328,7 @@ void main() {
     vec2 p = (v_uv - u_point) * u_scale;
     float w = exp(-dot(p, p) / u_radius);
     if (w < 0.004 || (u_useTopo == 1 && !reaches(u_point, v_uv))) w = 0.0;
+    if (u_isVelocity == 1 && u_useTopo == 1) w *= openAt(v_uv);
     vec3 old = texture(u_target, v_uv).xyz;
     if (u_isVelocity == 1) { outColor = vec4(clamp(old + w * u_color, -500.0, 500.0), 1.0); return; }
     // Paint: the brush colour replaces what is underneath (like ink). Light: colours add up (like lamps, can go white).
@@ -348,6 +354,7 @@ void main() {
     float dist = length(p - near);
     float w = exp(-dist * dist / u_radius) * u_forceMult;
     if (u_useTopo == 1 && (dist * dist > u_radius * 7.0 || !reaches(near / u_scale, v_uv))) w = 0.0;
+    if (u_isVelocity == 1 && u_useTopo == 1) w *= openAt(v_uv);
     vec3 old = texture(u_target, v_uv).xyz;
     if (u_isVelocity == 1) { outColor = vec4(clamp(old + u_color * w, -500.0, 500.0), 1.0); return; }
     vec3 dye = (u_paint == 1) ? mix(old, u_color, clamp(w, 0.0, 1.0)) : old + u_color * w;
@@ -358,12 +365,13 @@ void main() {
 <script id="fBuoyancy" type="x-shader/x-fragment">#version 300 es
 precision highp float; precision highp sampler2D;
 in vec2 v_uv; out vec4 outColor;
-uniform sampler2D u_velocity; uniform sampler2D u_density; uniform vec2 u_g; uniform float u_dt;
+uniform sampler2D u_velocity; uniform sampler2D u_density; uniform vec2 u_g; uniform float u_dt; uniform vec2 u_res;
+//WALL
 void main() {
     vec2 vel = texture(u_velocity, v_uv).xy;
     vec3 c = texture(u_density, v_uv).rgb;
     float h = max(c.r, max(c.g, c.b));
-    outColor = vec4(vel + u_g * h * u_dt, 0.0, 1.0);
+    outColor = vec4(vel + u_g * h * u_dt * (u_useTopo == 1 ? openAt(v_uv) : 1.0), 0.0, 1.0);
 }
 </script>
 
@@ -402,7 +410,14 @@ void main() {
     float nearObs = 0.0;   // no added swirl within two cells of a wall
     if (u_useTopo == 1) for (int y = -2; y <= 2; y++) for (int x = -2; x <= 2; x++) nearObs = max(nearObs, isObstacle(v_uv + vec2(x, y) * t));
     force *= smoothstep(1.5, 8.0, edgeCells(v_uv)) * (1.0 - nearObs);
-    outColor = vec4(vel + force * u_dt, 0.0, 1.0);
+    vec2 add = force * u_dt;
+    if (u_useTopo == 1) {
+        // Between walls the swirl may only sharpen water that is really moving, never keep it going by itself.
+        float speed = length(vel), most = 0.012 * speed;
+        add *= openAt(v_uv) * smoothstep(15.0, 90.0, speed);
+        add *= min(1.0, most / max(length(add), 1e-5));
+    }
+    outColor = vec4(vel + add, 0.0, 1.0);
 }
 </script>
 
@@ -414,6 +429,13 @@ uniform sampler2D u_velocity; uniform vec2 u_res;
 void main() {
     vec2 t = 1.0 / u_res;
     vec2 uvL = v_uv - vec2(t.x, 0.0), uvR = v_uv + vec2(t.x, 0.0), uvB = v_uv - vec2(0.0, t.y), uvT = v_uv + vec2(0.0, t.y);
+    if (u_useTopo == 1) {
+        // Flow through each of the four faces; a face is as open as its more closed side. What leaves one cell enters the next.
+        float o = openAt(v_uv); vec2 v = cellAt(u_velocity, v_uv).xy;
+        float d = min(o, openAt(uvR)) * (v.x + cellAt(u_velocity, uvR).x) - min(o, openAt(uvL)) * (v.x + cellAt(u_velocity, uvL).x)
+                + min(o, openAt(uvT)) * (v.y + cellAt(u_velocity, uvT).y) - min(o, openAt(uvB)) * (v.y + cellAt(u_velocity, uvB).y);
+        outColor = vec4(0.5 * d, 0.0, 0.0, 1.0); return;
+    }
     float L = cellAt(u_velocity, uvL).x * (1.0 - isWall(uvL));
     float R = cellAt(u_velocity, uvR).x * (1.0 - isWall(uvR));
     float B = cellAt(u_velocity, uvB).y * (1.0 - isWall(uvB));
@@ -445,6 +467,13 @@ void main() {
     vec2 t = 1.0 / u_res;
     vec2 uvL = v_uv - vec2(t.x, 0.0), uvR = v_uv + vec2(t.x, 0.0), uvB = v_uv - vec2(0.0, t.y), uvT = v_uv + vec2(0.0, t.y);
     float pC = cellAt(u_pressure, v_uv).x;
+    if (u_useTopo == 1) {
+        float o = openAt(v_uv);
+        vec4 f = min(vec4(o), vec4(openAt(uvL), openAt(uvR), openAt(uvB), openAt(uvT)));
+        vec4 q = vec4(cellAt(u_pressure, uvL).x, cellAt(u_pressure, uvR).x, cellAt(u_pressure, uvB).x, cellAt(u_pressure, uvT).x);
+        float n = f.x + f.y + f.z + f.w;
+        outColor = vec4(n > 1e-3 ? clamp((dot(f, q) - cellAt(u_divergence, v_uv).x) / n, -10000.0, 10000.0) : 0.0, 0.0, 0.0, 1.0); return;
+    }
     float pL = mix(cellAt(u_pressure, uvL).x, pC, isWall(uvL));
     float pR = mix(cellAt(u_pressure, uvR).x, pC, isWall(uvR));
     float pB = mix(cellAt(u_pressure, uvB).x, pC, isWall(uvB));
@@ -470,7 +499,13 @@ void main() {
     float pB = mix(cellAt(u_pressure, uvB).x, pC, isWall(uvB));
     float pT = mix(cellAt(u_pressure, uvT).x, pC, isWall(uvT));
     vec2 vel = cellAt(u_velocity, v_uv).xy - 0.5 * vec2(pR - pL, pT - pB);
-    if (u_useTopo == 1) {   // whatever still points into a wall is removed, sliding along it is kept
+    if (u_useTopo == 1) {
+        float o = openAt(v_uv);
+        vec4 f = min(vec4(o), vec4(openAt(uvL), openAt(uvR), openAt(uvB), openAt(uvT)));
+        vel = cellAt(u_velocity, v_uv).xy - 0.5 * vec2(f.y * (pR - pC) + f.x * (pC - pL), f.w * (pT - pC) + f.z * (pC - pB));
+        float a = maskCell(ivec2(floor(v_uv * u_res))) * u_solid;
+        vel *= exp(-0.08 * a * a / max(1.0 - a, 0.002));   // drag inside a half-open wall
+        // whatever still points into a wall is removed, sliding along it is kept
         if (isWall(uvL) > 0.5) vel.x = max(vel.x, 0.0);
         if (isWall(uvR) > 0.5) vel.x = min(vel.x, 0.0);
         if (isWall(uvB) > 0.5) vel.y = max(vel.y, 0.0);
@@ -532,7 +567,7 @@ void main() {
         body = mix(body, body * 0.55 + dye * 0.45, smoothstep(0.35, 1.0, dh)); // keep saturated dye rich
         finalColor = body + skyLight * fres + glint * vec3(1.0, 0.97, 0.9);
     }
-    finalColor = mix(finalColor, vec3(0.72, 0.78, 0.86) * u_wallShow, wallPresence);
+    finalColor = mix(finalColor, vec3(0.92, 0.95, 1.0) * u_wallShow, wallPresence * u_wallShow);   // white, darkening to nothing as it opens
 
     if (u_showMarkers == 1) {
         vec2 p = v_uv * u_scale, emP = u_emPos * u_scale, tgP = u_tgPos * u_scale;
@@ -577,7 +612,7 @@ const DEF = {
   tgPath: 'leftright', tgW: 0.6, tgH: 0.3, tgCX: 0.5, tgCY: 0.7, tgLoop: 8, tgEase: 0,
   splash: false, splashSize: 1.0, spread: 'all',
   photoKeep: true, photoTilt: false,
-  obstacles: false, mapFit: 'contain', mapInvert: false, mapCut: 0.5, mapShow: 0.3
+  obstacles: false, mapFit: 'contain', mapInvert: false, mapCut: 0.5, mapSolid: 1, mapVisible: true
 };
 const PRESETS = {
   'Water wakes': { clean: false, denDiss: 0.995 },
@@ -1189,7 +1224,10 @@ function runEmitter(dt) {
   run('fEmitter', Object.assign({}, u, { u_color: ['3f', rgb[0], rgb[1], rgb[2]], u_isVelocity: ['i', 0], u_paint: ['i', S.mixMode === 'paint' ? 1 : 0] }), [density.read.tex, density.read.tex, density.read.tex, texTopo], density.write); density.swap();
 }
 
-const wallUni = () => ({ u_topo: ['i', 3], u_useTopo: ['i', S.obstacles ? 1 : 0], u_res: ['2f', W, H] });
+// The wall brightness glides to its new value, so opening or closing a wall never jolts the water.
+let wallNow = 1;
+const easeWall = () => { const d = S.mapSolid - wallNow; wallNow = Math.abs(d) < 0.02 ? S.mapSolid : wallNow + Math.sign(d) * 0.02; };
+const wallUni = () => ({ u_solid: ['f', wallNow], u_topo: ['i', 3], u_useTopo: ['i', S.obstacles ? 1 : 0], u_res: ['2f', W, H] });
 
 /* ---------------- Simulation step ---------------- */
 let fadeFrames = 0;
@@ -1203,7 +1241,7 @@ function clearAll() {
 }
 function step() {
   const dt = S.dt * (1 + mod('speed') * 2); if (dt <= 0) return;
-  simTime += dt;
+  simTime += dt; easeWall();
   runEmitter(dt);
   const wall = wallUni();
 
@@ -1217,8 +1255,8 @@ function step() {
 
   if (S.tilt && (!photoActive || S.photoTilt) && (Math.abs(grav.x) + Math.abs(grav.y)) > 0.02) {
     const k = S.tiltStrength * 0.4;
-    run('fBuoyancy', { u_velocity: ['i', 0], u_density: ['i', 1], u_g: ['2f', grav.x * k, grav.y * k], u_dt: ['f', dt] },
-      [velocity.read.tex, density.read.tex], velocity.write); velocity.swap();
+    run('fBuoyancy', { u_velocity: ['i', 0], u_density: ['i', 1], u_g: ['2f', grav.x * k, grav.y * k], u_dt: ['f', dt], ...wall },
+      [velocity.read.tex, density.read.tex, density.read.tex, texTopo], velocity.write); velocity.swap();
   }
   if (fadeFrames > 0) {
     fadeFrames--;
@@ -1227,7 +1265,6 @@ function step() {
 
   run('fCurl', Object.assign({ u_velocity: ['i', 0] }, wall), [velocity.read.tex, velocity.read.tex, velocity.read.tex, texTopo], curlTex);
   let swirl = Math.min(60, S.vort + mod('vort') * 40);
-  if (S.obstacles) swirl = Math.min(swirl, 0.75 / dt);   // around walls, swirl may not add more energy per frame than the water can lose
   run('fVorticity', Object.assign({ u_velocity: ['i', 0], u_curl: ['i', 1], u_vorticity: ['f', swirl], u_dt: ['f', dt] }, wall),
     [velocity.read.tex, curlTex.tex, curlTex.tex, texTopo], velocity.write); velocity.swap();
   run('fDivergence', Object.assign({ u_velocity: ['i', 0] }, wall), [velocity.read.tex, velocity.read.tex, velocity.read.tex, texTopo], divergence);
@@ -1243,7 +1280,7 @@ function step() {
 let hideMarkers = false;
 function render() {
   run('fRender', {
-    u_density: ['i', 0], u_look: ['i', 4], u_wallShow: ['f', S.mapShow], ...wallUni(), u_scale: ['2f', scaleX, scaleY],
+    u_density: ['i', 0], u_look: ['i', 4], u_wallShow: ['f', S.mapVisible ? wallNow : 0], ...wallUni(), u_scale: ['2f', scaleX, scaleY],
     u_edgeSharpness: ['f', S.sharp * (1 + mod('shine') * 2)], u_cleanMode: ['i', S.clean ? 1 : 0], u_dyeExposure: ['f', S.exposure * (1 + mod('exposure') * 1.5)],
     u_showMarkers: ['i', (S.emitter && S.showHandles && !hideMarkers && !focusMode && (!DISPLAY || remoteDrag)) ? 1 : 0], u_emPos: ['2f', emUV.x, emUV.y], u_tgPos: ['2f', tgUV.x, tgUV.y]
   }, [density.read.tex, density.read.tex, density.read.tex, texTopo, texLook], null);
@@ -1595,7 +1632,8 @@ $('mapIn').addEventListener('change', e => { const f = e.target.files && e.targe
 seg(obSub, 'mapFit', 'Size', [['contain', 'Whole picture'], ['cover', 'Fill screen'], ['stretch', 'Stretch']]);
 toggle(obSub, 'mapInvert', 'Invert (black becomes the walls)');
 slider(obSub, 'mapCut', 'White level', 0.05, 0.95, 0.05, v => Math.round(v * 100) + '%', 'Anything brighter than this is solid. Lower it to include greys.');
-slider(obSub, 'mapShow', 'Wall brightness', 0, 1, 0.05, v => Math.round(v * 100) + '%', '0% hides the walls; the water still flows around them.');
+slider(obSub, 'mapSolid', 'Wall brightness', 0, 1, 0.01, v => v >= 0.995 ? 'solid' : v <= 0.005 ? 'open' : Math.round(v * 100) + '%', '100% is white and solid. Lower it and the walls darken and let water seep through. At 0% they are black and fully open.');
+toggle(obSub, 'mapVisible', 'Show the walls', 'Off: invisible, but the water still feels them.');
 let mapShown = null;
 binders.__map = () => { if (mapShown === mapSrc) return; mapShown = mapSrc; mapView.src = mapSrc || exampleMap().toDataURL(); };
 

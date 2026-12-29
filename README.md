@@ -10,7 +10,7 @@ the GPU solves the Navier–Stokes equations in real time (WebGL2).
 - Presets: Water wakes, Ink, Smoke, Calm pond, Chaos, Lava lamp
 - Fountain: an emitter with shapes (point, ring, disc, bar), rhythms (sine, strobe, heartbeat, custom equation)
   and auto-moving source and aim
-- Obstacle map: any picture becomes walls (white is solid, black is open water), with fit, invert and white-level controls
+- Obstacle map: any picture becomes walls (white is solid, black is open water), with fit, invert and white-level controls; wall brightness fades walls from solid white, through porous grey, to open black
 - Photo as dye: take a photo or pick one from the gallery and smudge it with your fingers
 - Focus mode: hide every control; two-finger double-tap or Back brings them back
 - Music: phone audio or microphone drives the fountain, swirl, speed, jitter, colours and more; equations can use bass, mid, high, beat
